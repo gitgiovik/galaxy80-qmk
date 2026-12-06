@@ -79,6 +79,7 @@ jobs:
             done
             echo "test_wireless.py - wireless.txt"
             echo "test_host_off.py - host_off.txt"
+            echo "test_single_eeprom.py - single_eeprom.txt"
             for x in suite_*.py; do [ -f "$x" ] && echo "$x - ${x%.py}.txt"; done
           }
           run_one() {
