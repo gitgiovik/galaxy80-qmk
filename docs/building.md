@@ -16,7 +16,7 @@ patch to the QMK tree is applied.
 
 ## Build
 
-    tools/build.sh                 # all four keymaps
+    tools/build.sh                 # all five keymaps
     tools/build.sh via default     # a subset
     tools/build.ps1 -Keymaps via   # Windows wrapper around tools/build.sh
 
@@ -41,6 +41,7 @@ puts the toolchain on PATH), `G80_BUILD_DATE` (see below). On Windows, `G80_BASH
 | `default` | the same without VIA; settings in RAM only, no flash writes at run time |
 | `minimal` | safety image: USB keyboard, LEDs off, no RGB or radio, no VIA |
 | `debug` | `default` plus the QMK console on a HID interface (raw matrix, LED engine, radio counters); use `tools/g80_console.py` to read it and `tools/g80_matrix_report.py` to analyse a capture. Read-only tools |
+| `single` | experimental **wired-only Galaxy80 RGB** (single-mode Pro): `via` plus `-DG80_SINGLE_MODE`, which disables the radio, battery, charger and slider paths. See [single-mode.md](single-mode.md) |
 
 ## Size and RAM limits
 

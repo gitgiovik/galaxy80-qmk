@@ -122,13 +122,22 @@ static inline bool g80_is_mac(void) {
     return g80_in_mac.stable; /* P0.2 debounced */
 }
 static inline bool g80_slider_wireless(void) {
+#ifdef G80_SINGLE_MODE
+    /* Wired-only board: there is no wireless slider. Never enter the radio mode. */
+    return false;
+#else
     return g80_in_slider.stable; /* P0.7 debounced (true = ON / wireless position) */
+#endif
 }
 static inline uint8_t g80_charge_state(void) { /* 0 none, 1 charging, 2 full (green window) */
+#ifdef G80_SINGLE_MODE
+    return 0; /* no battery/charger pins on the wired-only board */
+#else
     if (g80_in_full.stable) {
         return g80_full_window ? 2 : 0;
     }
     return g80_in_chg.stable ? 1 : 0;
+#endif
 }
 #endif
 

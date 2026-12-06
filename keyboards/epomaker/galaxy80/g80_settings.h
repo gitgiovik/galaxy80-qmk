@@ -79,7 +79,11 @@ static inline uint8_t g80_wl_mode_get(void) {
 void g80_wl_mode_set(uint8_t m); /* deferred save */
 /* Slider P0.7, raw (not debounced); high = ON (wireless position). */
 static inline bool g80_raw_slider_now(void) {
+#ifdef G80_SINGLE_MODE
+    return false; /* no slider on the wired-only board */
+#else
     return (SN_GPIO0->DATA & (1u << 7)) != 0;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------

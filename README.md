@@ -109,6 +109,12 @@ look): **do not flash**. Open a [hardware-revision issue](https://github.com/git
 the details it asks for. After flashing this firmware the keyboard enumerates as **4758:0080**
 ("Galaxy80 QMK (unofficial)").
 
+**Single-mode variant (experimental).** The wired-only Galaxy80 Pro, sold as **Galaxy80 RGB** in the
+vendor driver (stock V1.03, USB `05AC:024F`, 64 KiB SN32F24xB, no radio/battery/slider), is a
+different build. `tools/build.sh single` produces a VIA image that forces wired mode and removes the
+radio, battery and slider paths while keeping the matrix, RGB, side bar and VIA. It has **not been
+hardware-tested yet**; details, build result and flashing steps: [docs/single-mode.md](docs/single-mode.md).
+
 ## Risks
 
 * **Recovery exists but is not magic.** The chip's mask-ROM bootloader (ISP) cannot be overwritten by
@@ -274,7 +280,7 @@ verified when checklist item H-R1 passes. This repository does not provide any s
 No hardware is needed. You need `bash`, `git`, Python 3.10+, the `qmk` CLI (1.2.0 in CI),
 `arm-none-eabi-gcc` **10.3-2021.10** and, for the tests, `pip install -r tests/requirements.txt`.
 
-    tools/build.sh                 # via default minimal debug -> out/*.bin, SHA256SUMS, BUILDINFO.txt
+    tools/build.sh                 # via default minimal debug single -> out/*.bin, SHA256SUMS, BUILDINFO.txt
     tools/build.ps1                # Windows wrapper (needs a bash such as Git Bash or MSYS2)
     python tools/check_size.py out/emu
     tools/dev/g80_check.sh OUT_DIR # build all four images and run the whole emulator suite

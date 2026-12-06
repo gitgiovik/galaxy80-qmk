@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Galaxy80 firmware images from the pinned QMK tree.
 #
-#   tools/build.sh [KEYMAP ...]      keymaps: via default minimal debug   (default: all four)
+#   tools/build.sh [KEYMAP ...]      keymaps: via default minimal debug single   (default: all five)
 #
 # Output (G80_OUT, default <repo>/out):
 #   galaxy80_<keymap>.bin   firmware image
@@ -47,7 +47,7 @@ export G80_BUILD_DATE
 export PYTHONPATH="$REPO/tools/reproducible${PYTHONPATH:+:$PYTHONPATH}"
 
 KEYMAPS=("$@")
-[ ${#KEYMAPS[@]} -gt 0 ] || KEYMAPS=(via default minimal debug)
+[ ${#KEYMAPS[@]} -gt 0 ] || KEYMAPS=(via default minimal debug single)
 
 export G80_QMK_DIR="$QMK_DIR"
 "$REPO/tools/fetch_qmk.sh"   # makes sure the tree exists and refreshes the keyboard copy
