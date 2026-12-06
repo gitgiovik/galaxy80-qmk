@@ -382,6 +382,7 @@ bool g80_via_write_pending(void) {
 static bool g80_vq_step(void) {
     const uint8_t *d   = g80_vq;
     const uint16_t off = (uint16_t)((d[1] << 8) | d[2]);
+    g80_led_blank(); /* one bounded flash-write step: blank so a stalled frame cannot strobe */
     switch (d[0]) {
         case id_dynamic_keymap_set_keycode:
             dynamic_keymap_set_keycode(d[1], d[2], d[3], (uint16_t)((d[4] << 8) | d[5]));

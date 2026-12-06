@@ -19,6 +19,12 @@
 /* Duty values the ISR uses, one byte per (phase, LED column), already mapped and capped.
  * Written by the rgb_matrix driver set_color() in thread context, read by the ISR. */
 extern uint8_t g80_frame[G80_PHASES][G80_LED_COLS];
+/* Blank the frame ahead of a flash write (Apply, deferred save, VIA queue). The write stalls
+ * the CPU for up to hundreds of milliseconds (and each consolidation sector longer); the LED
+ * ISR cannot advance and a frame frozen mid-refresh shows random rows in a single saturated
+ * colour - rapid strobing. All-zero duties make every frozen phase dark; the next render pass
+ * repopulates the frame. */
+void g80_led_blank(void);
 /* Key backlight off (G80_BLTG): key LEDs 0..87 are written black unless g80_overlay is set
  * (the indicator pass sets it while it draws). */
 extern volatile bool g80_mask_keys;

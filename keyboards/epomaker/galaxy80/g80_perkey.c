@@ -345,6 +345,7 @@ void g80_pk_task(void) {
      * has finished and only behind the write gate (a request made while typing waits) */
     if (g80_pk_apply_req && g80_pk_snap == G80_SNAP_IDLE && g80_save_gate_open()) {
         g80_pk_apply_req = false;
+        g80_led_blank(); /* Apply is the biggest write: blank first so a stalled frame cannot strobe */
         g80_pk_store(); /* feeds the watchdog before each run */
         eeconfig_update_rgb_matrix(&rgb_matrix_config);
         g80_flash(G80_FL_KEYS, 0, 0, 255, 0, 4, 150); /* 2 green flashes */

@@ -33,6 +33,7 @@
 
 /* G80_DUTY_MAX (per-phase duty cap) is defined in config.h. */
 _Static_assert(G80_DUTY_MAX >= 1 && G80_DUTY_MAX <= 252, "G80_DUTY_MAX must be 1..252 (mode 2 needs MR >= 4)");
+_Static_assert(G80_DUTY_MIN >= 1 && G80_DUTY_MIN <= G80_DUTY_MAX, "G80_DUTY_MIN must be 1..G80_DUTY_MAX");
 
 #ifndef G80_COLS_PER_PHASE
 #    define G80_COLS_PER_PHASE 2 /* stock: 2 key columns per CT16B1 phase */
@@ -101,6 +102,11 @@ static const pin_t g80_col_pins[MATRIX_COLS] = MATRIX_COL_PINS;
 /* ------------------------------------------------------------------------- */
 /* The only LED buffer: rgb_matrix writes go straight here, mapped and capped (357 B). */
 uint8_t g80_frame[G80_PHASES][G80_LED_COLS];
+
+/* See g80_rgb.h: called just before a flash write so a CPU stall cannot freeze a lit frame. */
+void g80_led_blank(void) {
+    memset(g80_frame, 0, sizeof(g80_frame));
+}
 
 /* rgb_matrix LED index -> (LED row << 5) | LED column. Rows 0-5 follow g_led_config.matrix_co; row 6
  * holds the side bar at columns 12-16 (stock slots 138-142). */
@@ -249,6 +255,8 @@ OSAL_IRQ_HANDLER(SN32_CT16B1_HANDLER) {
         uint32_t d = duty[c];
         if (d > G80_DUTY_MAX) {
             d = G80_DUTY_MAX;
+        } else if (d && d < G80_DUTY_MIN) {
+            d = G80_DUTY_MIN; /* steady dim light: no 1-2 tick slivers that a late phase or an animation step makes flicker */
         }
         any |= d;
         mr[g80_col_chan[c]] = G80_MR(d);

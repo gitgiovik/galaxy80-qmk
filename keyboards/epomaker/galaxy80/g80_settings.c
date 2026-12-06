@@ -138,6 +138,7 @@ bool g80_save_pending(void) {
 /* The write itself, from the deferred task only (right after the main-loop watchdog feed).
  * noinline: keeps its watchdog feed a separate, auditable call site. */
 static __attribute__((noinline)) void g80_config_save_now(void) {
+    g80_led_blank(); /* a frozen frame during the write stalls would strobe; the next render fills it */
     g80_save_dirty      = false;
     g80_save_last_write = timer_read32();
     eeconfig_update_kb(g80_config.raw);
