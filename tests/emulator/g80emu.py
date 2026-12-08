@@ -134,7 +134,7 @@ class G80:
 
     def __init__(self, image_path, nm_path, pressed=(), stuck_rows=0, page_erase=True, verbose=False,
                  settle_instr=None, ext_pins=None, flash_stall_us=0, flash_prog_us=None, flash_erase_us=None,
-                 stress=False):
+                 stress=False, flash_blank00=False):
         self.img = bytearray(open(image_path, 'rb').read())
         assert len(self.img) == FLASH_SIZE
         self.sym = Syms(nm_path)
@@ -151,6 +151,9 @@ class G80:
         # stress instrumentation (opt-in, see init_stress): raw HID injection on the real USB OUT path,
         # raw HID answers, host key reports, ISR/main-loop timing, flash op context, power cut
         self.stress = stress
+        # flash cell polarity: True = SN32F24xB of the wired-only board (erased reads 0x00000000,
+        # programming sets bits, skipped on non-blank) - pass it for the single-mode image.
+        self.flash_blank00 = flash_blank00
         self.power_cut_at = None      # index into flash_ops: that op and every later one never happen
         self.power_cut = False
         self.power_cut_torn = None    # None, or a random.Random: the cut op is applied in part (torn_op)
@@ -906,8 +909,9 @@ class G80:
             if not (FLASH_RW_LO <= page < FLASH_RW_HI):
                 self.violations.append('FLASH erase outside EEPROM area: %#x at %s' % (page, self.sym.at(pc)))
             if self.page_erase:
-                self.flash[page:page + 64] = b'\xff' * 64
-                self.code_write(page, b'\xff' * 64)
+                fill = (b'\x00' if self.flash_blank00 else b'\xff') * 64
+                self.flash[page:page + 64] = fill
+                self.code_write(page, fill)
         elif ctrl & 1:
             n = len(self.flash_buf)
             self.flash_ops.append(('PROGRAM', addr, n * 4, self.sym.at(pc), round(self.t_ms(), 3)))
@@ -920,7 +924,16 @@ class G80:
                 o = addr + 4 * i
                 if o + 4 <= FLASH_SIZE:
                     old = struct.unpack_from('<I', self.flash, o)[0]
-                    struct.pack_into('<I', self.flash, o, old & w)
+                    if self.flash_blank00:
+                        # SN32F24xB (wired board): programming sets bits and is skipped
+                        # (PGERR) on any non-blank word, exactly as efl_lld_verify_erase
+                        # expects blank = 0x00000000.
+                        if old != 0:
+                            self.reg[FMC + 4] |= 4
+                            continue
+                        struct.pack_into('<I', self.flash, o, old | w)
+                    else:
+                        struct.pack_into('<I', self.flash, o, old & w)
                     self.code_write(o, bytes(self.flash[o:o + 4]))
         else:
             self.violations.append('FLASH START with CTRL=%#x at %s' % (ctrl, self.sym.at(pc)))
@@ -1161,9 +1174,11 @@ class G80:
         """flash content change -> unicorn memory (deferred while call() runs, see stage-4 note)"""
         if self.in_call:
             self.call_flash_pending.append((addr, bytes(data)))
-        elif self.stress and self.in_emu:
-            # stress: never write the code page from inside a hook while run() is emulating (Unicorn
-            # crashes on it, deterministically in the VIA stress); applied when the chunk ends
+        elif self.in_emu:
+            # never write the code page from inside a hook while run() is emulating (Unicorn
+            # crashes on it, deterministically in the VIA stress - and on every first-boot
+            # erase of the single-mode image); applied when the chunk ends, before the
+            # firmware can read the cells back (see on_efl_insn).
             self.emu_flash_pending.append((addr, bytes(data)))
         else:
             self.uc.mem_write(addr, data)

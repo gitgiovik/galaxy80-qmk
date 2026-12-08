@@ -43,6 +43,15 @@
 #    ifndef G80_DUTY_MAX
 #        define G80_DUTY_MAX 252
 #    endif
+/* Minimum duty of a lit channel (g80_rgb.c ISR). Below a handful of ticks a lit LED is
+ * invisible-to-flickering: one missed or late phase (USB interrupt nesting, a flash-op
+ * stall) is a large share of its light, and an animated effect stepping its value by 1
+ * jumps a dim channel by 50-100 %. The floor trades a slightly earlier pop-in of the
+ * dimmest animation edge for steady dim light; it does not change the stored colours or
+ * the brightness mapping above it. */
+#    ifndef G80_DUTY_MIN
+#        define G80_DUTY_MIN 4
+#    endif
 
 /* Win/Mac switch: Mac when P0.2 reads LOW (stock flashes blue = Mac with P0.2 low). */
 #    ifndef G80_MAC_WHEN_P02_LOW

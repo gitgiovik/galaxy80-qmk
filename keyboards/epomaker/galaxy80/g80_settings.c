@@ -77,10 +77,18 @@ static inline bool g80_raw_mac(void) {
     return G80_MAC_WHEN_P02_LOW ? low : !low;
 }
 static inline bool g80_raw_charging(void) {
+#ifdef G80_SINGLE_MODE
+    return false; /* no charger on the wired-only board; the pins may float */
+#else
     return (SN_GPIO3->DATA & (1u << 5)) == 0; /* P3.5 low = charging */
+#endif
 }
 static inline bool g80_raw_full(void) {
+#ifdef G80_SINGLE_MODE
+    return false; /* no charger on the wired-only board; the pins may float */
+#else
     return (SN_GPIO3->DATA & (1u << 4)) != 0; /* P3.4 high = charge complete */
+#endif
 }
 
 /* ------------------------------------------------------------------------- */
@@ -130,6 +138,7 @@ bool g80_save_pending(void) {
 /* The write itself, from the deferred task only (right after the main-loop watchdog feed).
  * noinline: keeps its watchdog feed a separate, auditable call site. */
 static __attribute__((noinline)) void g80_config_save_now(void) {
+    g80_led_blank(); /* a frozen frame during the write stalls would strobe; the next render fills it */
     g80_save_dirty      = false;
     g80_save_last_write = timer_read32();
     eeconfig_update_kb(g80_config.raw);

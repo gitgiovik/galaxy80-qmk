@@ -139,6 +139,11 @@ void SN32_UART2_HANDLER(void) {
 }
 
 void g80_radio_init(void) {
+    g80_radio_stats.battery = 0xFF;
+#ifdef G80_SINGLE_MODE
+    /* Wired-only board: no radio module and no battery. Leave UART2 off; the gauge stays unknown. */
+    return;
+#endif
     SN_SYS1->AHBCLKEN |= G80_UART2_CLK_BIT; /* UART2 clock (stock @0x64AC) */
     SN_GPIO0->BSET = 3u;           /* P0.1 latch = 1 (see the top), P0.0 harmless */
     /* stock @0x64BA..0x64D8: 115385 baud, 8N1, FIFO on, RX trigger 1 byte */
@@ -197,6 +202,10 @@ static uint8_t g80_sum(const uint8_t *b, uint8_t n) {
  * USB, 2.4G, BT1-3, pairing, battery. 52 (overwritten in the stock firmware), 34/35 (unreachable
  * slots), 55-58 / 62-66 / 70 (never sent by the stock firmware) stay refused. */
 bool g80_radio_request(uint8_t c) {
+#ifdef G80_SINGLE_MODE
+    (void)c;
+    return false; /* no radio module to answer */
+#endif
     switch (c) {
         case G80_CMD_WAKE:
         case G80_CMD_USB:
@@ -542,12 +551,19 @@ static void g80_wl_leave(void) {
 }
 
 bool g80_wl_active(void) {
+#ifdef G80_SINGLE_MODE
+    return false;
+#else
     return g80_wl_on;
+#endif
 }
 
 /* QMK's USB suspend loop does not run housekeeping: if the slider goes ON while the PC sleeps on the
  * cable, stop USB here so the loop ends and the main loop switches to wireless (~50 ms of samples). */
 void g80_wl_suspend_check(void) {
+#ifdef G80_SINGLE_MODE
+    return;
+#endif
     if (!g80_wl_on && g80_raw_slider_now()) {
         if (++g80_susp_on >= 3 && USBD1.state == USB_SUSPENDED) {
             usbDisconnectBus(&USBD1);
@@ -560,6 +576,10 @@ void g80_wl_suspend_check(void) {
 
 /* Fn+Q/W/E (BT1-3) and Fn+R (2.4G), stock 0x2C28: only with the slider ON. Held 3 s: pairing. */
 bool g80_wl_process_record(keyrecord_t *record) {
+#ifdef G80_SINGLE_MODE
+    (void)record;
+    return true; /* no wireless channel keys */
+#endif
     const uint8_t r = record->event.key.row, c = record->event.key.col;
     if (r != 2 || c < 1 || c > 4) {
         return true;
@@ -589,6 +609,13 @@ bool g80_wl_process_record(keyrecord_t *record) {
  *  - connected: steady for 3 s from the link coming up, from a channel switch or from a wake
  * 2.4G green, Bluetooth blue. */
 bool g80_wl_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b) {
+#ifdef G80_SINGLE_MODE
+    (void)led;
+    (void)r;
+    (void)g;
+    (void)b;
+    return false;
+#endif
     if (!g80_wl_on) {
         return false;
     }
@@ -628,11 +655,19 @@ bool g80_wl_indicator(uint8_t *led, uint8_t *r, uint8_t *g, uint8_t *b) {
 /* API for the sleep, indicator and settings code                             */
 /* ------------------------------------------------------------------------- */
 bool g80_radio_idle(void) {
+#ifdef G80_SINGLE_MODE
+    return true; /* no UART, no queued frames: the flash write gate must stay open */
+#else
     return g80_q_len == 0 && !g80_cur_valid && !g80_ack_pending && g80_tx_i >= g80_tx_n && (SN_UART2->LS & G80_UART_LS_TEMT);
+#endif
 }
 
 bool g80_radio_pairing(void) {
+#ifdef G80_SINGLE_MODE
+    return false;
+#else
     return g80_radio_stats.link == G80_LINK_PAIRING && timer_elapsed32(g80_link_t) < G80_PAIR_WIN_MS;
+#endif
 }
 
 /* After a deep sleep (called by g80_lpm.c with interrupts masked, right after the clock is back):
@@ -640,6 +675,9 @@ bool g80_radio_pairing(void) {
  * sleep and are dropped; a fresh battery level is wanted as soon as the link is up, and the channel
  * key shows the link for 3 s. */
 void g80_radio_on_wake(void) {
+#ifdef G80_SINGLE_MODE
+    return;
+#endif
     for (uint8_t n = 0; n < 32 && (SN_UART2->LS & G80_UART_LS_RDR); n++) {
         (void)SN_UART2->RB;
     }
@@ -650,6 +688,9 @@ void g80_radio_on_wake(void) {
 }
 
 void g80_radio_task(void) {
+#ifdef G80_SINGLE_MODE
+    return;
+#endif
     g80_rx_task();
     if (!g80_started && timer_elapsed(g80_tx_time) >= 500) {
         g80_started = true;

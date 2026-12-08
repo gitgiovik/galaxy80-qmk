@@ -13,6 +13,21 @@ gaming and VIA firmware (hardware-tested until the stage before it).
 
 ### Fixed (emulator only)
 
+* **Settings not persisting on the wired-only board** (single-mode hardware, 2026-12-06): the wired board's SN32F24xB
+  flash is opposite to the tri-mode SN32F248B — erased cells read 0x00000000 and programming sets bits (skipped with
+  PGERR on any non-blank word), where the driver assumed 0xFFFFFFFF and clearing. The complemented wear-leveling store
+  therefore saw the blank band as fully programmed: the boot self-heal aborted before it could write its state-log
+  BEGIN, log playback failed, every boot reset the settings to defaults and each rewrite was silently skipped. The
+  single-mode image now stores values raw with blank = 0x00000000 (`G80_WL_BLANK` / `G80_WL_X` in
+  `g80_wear_leveling.c`); measured on the board with the firmware's own page erases and read-backs, and covered by
+  `tests/emulator/test_single_eeprom.py` (SGL-1..4).
+* **Colour strobe while a flash write runs** (Apply, deferred save, VIA queue): the write stalls the CPU for up to
+  hundreds of milliseconds and a frame frozen mid-refresh shows random rows in a single saturated colour. The frame is
+  blanked before the write, so the display pauses dark and is repopulated afterwards; the write itself is unchanged.
+  The LED engine is shared, so this runs in every image, the tri-mode `via` included.
+* **Dim LEDs flickering** (wired board; the floor also applies to the tri-mode `via` image, same shared LED engine): a lit channel is floored to `G80_DUTY_MIN` (4/256), below which a single late
+  phase or one animation step used to swing a 1-2 tick channel by 50-100 %. Brightness mapping and stored colours are
+  unchanged.
 * **Settings sometimes all reset after unplugging** (report of 2026-10-21, `via` image s8 and earlier). When the
   wear-leveling log was full, QMK's consolidation erased the whole settings band before rewriting it; an unplug in that
   window (about 1.2 s, typically right after an Apply or a settings save) left no valid copy and the next boot reset
@@ -29,6 +44,11 @@ gaming and VIA firmware (hardware-tested until the stage before it).
 
 ### Added (emulator only)
 
+* **Single-mode image** (`single` keymap, experimental): the wired-only Galaxy80 RGB (stock V1.03) build — no radio,
+  battery, charger or slider paths, its own VIA definition (`via_json/galaxy80-single.json`, without the five
+  wireless/battery menu items), same keymap, RGB engine and side bar as the tri-mode build. Hardware on the wired
+  board (reporter, 2026-12-06): boot, USB, VIA, raw HID and — with the flash-polarity fix below — settings, keymap
+  and colours persisting across replugs. Everything else is emulator-tested only.
 * **Lights off** after inactivity, wired and wireless: VIA "Lights Off After" (Never / 1 / 5 / 10 / 30 min, **5 min** by
   default). Only the LEDs go dark; any key, any VIA command (not the key tester) or the wired/wireless
   slider lights them again; plugging or unplugging the charger does not.

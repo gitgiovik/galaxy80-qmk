@@ -80,6 +80,25 @@ Fn+Backspace held for 3 s (or `EE_CLR` from VIA) shows 7 white flashes, then inv
 next boot everything is re-created with the defaults. It is refused on a critical battery, also if the report arrives during
 the flashes.
 
+## Flash cell polarity
+
+Two Sonix chips, two opposite flash conventions. The tri-mode board's SN32F248B reads an erased cell as
+0xFFFFFFFF and programming clears bits, so the values in the band are stored complemented there. The
+wired-only board's SN32F24xB is the opposite: an erased cell reads **0x00000000**, programming **sets**
+bits and is skipped (PGERR) on any non-blank word, and a page erase clears back to 0x00000000. The
+single-mode image therefore stores values raw (`G80_WL_BLANK` / `G80_WL_X` in `g80_wear_leveling.c`):
+an erased word already reads as the logical 0 that QMK's wear-leveling core expects, with no complement
+at all.
+
+This is measured, not assumed: in the 2026-12-06 single-mode hardware test a pattern flashed into the
+band was erased back to 0x00000000 by the firmware's own page erases, and log writes onto blank cells
+came back with their 1 bits set. The SN32F240B EFL port agrees (`efl_lld_verify_erase` accepts
+0x00000000 as the erased state). With the complemented storage of the first single-mode image every boot
+saw the blank band as fully-programmed garbage: the boot self-heal aborted before it could write its
+state-log BEGIN, log playback failed, and the keyboard reset its settings at every replug while each
+rewrite was silently skipped against the non-blank cells. `test_single_eeprom.py` covers the corrected
+behaviour (`flash_blank00=True` in g80emu.py models the chip).
+
 ## Power cuts and unplugging
 
 When the log is full, the driver consolidates: the current 1 KiB is written back as the new base copy and the log is

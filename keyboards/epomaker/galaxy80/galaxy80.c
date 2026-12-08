@@ -353,7 +353,7 @@ void keyboard_post_init_kb(void) {
      * be interrupted by the watchdog. Init-phase hangs are covered by Esc/P at plug-in. */
     g80_wdt_start();
 #ifdef G80_FEATURES
-    g80_radio_init(); /* UART2 to the radio module */
+    g80_radio_init(); /* UART2 to the radio module; no-op on the single-mode board */
 #endif
     keyboard_post_init_user();
 }
@@ -365,8 +365,10 @@ void housekeeping_task_kb(void) {
 #ifdef G80_FEATURES
     g80_features_task();
     g80_host_task();
+#    ifndef G80_SINGLE_MODE
     g80_radio_task();
     g80_lpm_task(); /* deep-sleep countdown, after the radio task (TX state current) */
+#    endif
 #endif
     housekeeping_task_user();
 }
