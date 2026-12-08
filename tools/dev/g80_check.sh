@@ -19,7 +19,7 @@
 #   G80_QMK_ENV     shell script sourced before `qmk compile` (toolchain / venv setup)
 #   G80_JOBS        parallel test processes (default 6), G80_BUILD_JOBS make jobs (default 8)
 #   G80_KBD, G80_OBJDUMP are exported for the tests from the build slot and the toolchain.
-# Images: via, default, debug and stage1 = the "minimal" keymap (the emulator tests address the
+# Images: via, default, single, debug and stage1 = the "minimal" keymap (the emulator tests address the
 # safety image by the name 'stage1').
 set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -56,7 +56,7 @@ PFX="$(echo "$KB" | tr '/' '_')"
 FAILB=0
 # keymaps built; the image of the "minimal" keymap is stored as epomaker_galaxy80_stage1.* because the
 # emulator suite (run_tests.py, test_features.py, test_via_eeprom.py) addresses that image as 'stage1'
-for km in via default minimal debug; do
+for km in via default minimal debug single; do
   EXTRA=""
   img="$km"; [ "$km" = minimal ] && img=stage1
   "$MSYS" -lc "${G80_QMK_ENV:+source '$G80_QMK_ENV' && }cd '$QMK' && qmk compile -j ${G80_BUILD_JOBS:-8} -kb $KB -km $km $EXTRA" > "$OUT/build_$km.log" 2>&1
@@ -74,7 +74,7 @@ fi
 
 {
   echo "== sizes (code must end below 0xF6C0 = 63168 B: wear-leveling aux sectors 0xF6C0, EEPROM 0xF7C0)"
-  for km in via default stage1 debug; do
+  for km in via default stage1 debug single; do
     e="$OUT/fw/epomaker_galaxy80_$km.elf"; [ -f "$e" ] || continue
     "${GCC}arm-none-eabi-size" "$e" | tail -1 | awk -v k=$km '{printf "%-8s text %6d data %5d bss %5d  flash %6d  free %6d\n", k, $1, $2, $3, $1+$2, 63168-$1-$2}'
     h=$(grep -E " __heap_base__| __heap_end__" "$OUT/fw/nm_$km.txt" | awk '{print $1}' | tr '\n' ' ')
@@ -97,6 +97,7 @@ jobs_list() {
   for b in $BLOCKS; do echo "run_tests.py --block=$b t/$b/console.txt"; done
   echo "test_wireless.py - t/wireless.txt"
   echo "test_host_off.py - t/host_off.txt"
+  echo "test_single_eeprom.py - t/single_eeprom.txt"
   # extra suites added by work packages: tests/emulator/suite_*.py <fw_dir> (PASS/FAIL lines)
   for x in suite_*.py; do [ -f "$x" ] && echo "$x - t/${x%.py}.txt"; done
 }

@@ -71,9 +71,15 @@ descriptor match is not expected or required.
   63 entries matches the QMK row/column positions, but the full 93-entry mapping and the exact
   matrix scan timing were not completed. The GPIO mode groups and the key table match, so the
   remaining static gap is the LED-index-to-select-line mapping.
-- The actual single-mode PCB: no image has been flashed or typed on yet.
-- The QMK emulator suite was not run here (Unicorn crashes on this host even with the existing
-  `via` image); the build was checked with `check_size.py` and `static_check.py`.
+- The QMK image was flashed on the wired board (reporter, 2026-12-06): boot, USB
+  enumeration, VIA and — with the flash-polarity fix in `g80_wear_leveling.c` —
+  settings, keymap and per-key colours persisting across replugs were reported
+  working. Stock ROM flashing from the ISP was user-reported working the same
+  day. Power-cut behaviour and the rest of the checklist in
+  [single-mode.md](single-mode.md) remain emulator-tested only.
+- The emulator persistence tests for this image (`tests/emulator/test_single_eeprom.py`,
+  SGL-1..4) pass (2026-12-08 audit build); the build was also checked with
+  `check_size.py` and `static_check.py`.
 - The vendor custom key codes are mapped by inference (`0xA0..0xA7`, `0xB5`, `0xAF`); the physical
   matrix positions and ordinary HID usages match exactly.
 
@@ -82,5 +88,7 @@ descriptor match is not expected or required.
 The hardware-defining keyboard data — GPIO direction masks, the 17×6 matrix/key table, the USB
 keyboard report descriptor and the boot column — is identical between the stock single-mode and
 tri-mode applications. The QMK base layer matches the stock key table at every matrix position.
-That is strong evidence the `single` image has the right matrix and keymap. It is still a first
-hardware test, not a 100% proof of the PCB, LED mapping and timing.
+That is strong evidence the `single` image has the right matrix and keymap. The image
+has since been flashed on the board and reported working for boot, USB, VIA and
+persistence; the full 93-entry LED mapping and scan timing above are still not
+proven 100% on hardware.

@@ -112,8 +112,10 @@ the details it asks for. After flashing this firmware the keyboard enumerates as
 **Single-mode variant (experimental).** The wired-only Galaxy80 Pro, sold as **Galaxy80 RGB** in the
 vendor driver (stock V1.03, USB `05AC:024F`, 64 KiB SN32F24xB, no radio/battery/slider), is a
 different build. `tools/build.sh single` produces a VIA image that forces wired mode and removes the
-radio, battery and slider paths while keeping the matrix, RGB, side bar and VIA. It has **not been
-hardware-tested yet**; details, build result and flashing steps: [docs/single-mode.md](docs/single-mode.md).
+radio, battery and slider paths while keeping the matrix, RGB, side bar and VIA. Reported
+hardware-verified on the wired board (2026-12-06): boot, USB enumeration, VIA and
+settings/keymap/colours persisting across replugs; it is still experimental, and everything else
+is emulator-tested only. Details, build result and flashing steps: [docs/single-mode.md](docs/single-mode.md).
 
 ## Risks
 
@@ -267,13 +269,16 @@ Details: [docs/wireless.md](docs/wireless.md), [docs/battery-sleep.md](docs/batt
 
 ## Back to stock
 
-**Unverified.** In principle the same route works in reverse: enter the bootloader (stock needs the whole
+**Unverified for the tri-mode board.** In principle the same route works in reverse: enter the bootloader (stock needs the whole
 `F10, 0, P, ;, ., Right Alt` group; this firmware needs P or Esc), then flash a stock image you obtained
 yourself from the vendor with the same flasher command. The flasher puts the chip in the unprotected
 state; the vendor updater can restore the protected state afterwards, which is not required for recovery.
 The vendor updater cannot put this firmware into the bootloader, so use the key procedure. The
 leftover settings band at the end of flash is harmless to the stock firmware. This path will be marked
 verified when checklist item H-R1 passes. This repository does not provide any stock files.
+
+For the **single-mode** board, flashing the stock V1.03 application image from the ISP was
+user-reported working on 2026-12-06; see [docs/single-mode.md](docs/single-mode.md).
 
 ## Build from source and run the emulator
 
@@ -283,7 +288,7 @@ No hardware is needed. You need `bash`, `git`, Python 3.10+, the `qmk` CLI (1.2.
     tools/build.sh                 # via default minimal debug single -> out/*.bin, SHA256SUMS, BUILDINFO.txt
     tools/build.ps1                # Windows wrapper (needs a bash such as Git Bash or MSYS2)
     python tools/check_size.py out/emu
-    tools/dev/g80_check.sh OUT_DIR # build all four images and run the whole emulator suite
+    tools/dev/g80_check.sh OUT_DIR # build all five images and run the whole emulator suite
 
 The build fetches the pinned SonixQMK tree (commit `62973ee48a976c6f7cc6d4f7b198bd48a2fdfe60`). The code
 must end below 0xF6C0 and the free RAM must stay at least 512 bytes; the link fails otherwise. See

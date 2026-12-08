@@ -24,7 +24,8 @@ gaming and VIA firmware (hardware-tested until the stage before it).
 * **Colour strobe while a flash write runs** (Apply, deferred save, VIA queue): the write stalls the CPU for up to
   hundreds of milliseconds and a frame frozen mid-refresh shows random rows in a single saturated colour. The frame is
   blanked before the write, so the display pauses dark and is repopulated afterwards; the write itself is unchanged.
-* **Dim LEDs flickering** (wired board): a lit channel is floored to `G80_DUTY_MIN` (4/256), below which a single late
+  The LED engine is shared, so this runs in every image, the tri-mode `via` included.
+* **Dim LEDs flickering** (wired board; the floor also applies to the tri-mode `via` image, same shared LED engine): a lit channel is floored to `G80_DUTY_MIN` (4/256), below which a single late
   phase or one animation step used to swing a 1-2 tick channel by 50-100 %. Brightness mapping and stored colours are
   unchanged.
 * **Settings sometimes all reset after unplugging** (report of 2026-10-21, `via` image s8 and earlier). When the
