@@ -22,7 +22,6 @@ bool g80_via_write_pending(void);
 
 /* Bytes left in the wear-leveling write log before the next consolidation (g80_wear_leveling.c). */
 uint32_t g80_wl_log_free(void);
-/* g80_wear_leveling.c: the band was blank at boot (erased, or 0x00 just after a flash) */
-extern bool g80_wl_blank;
+extern uint8_t g80_wl_blank; /* 0, G80_WIPE_BLANK or G80_WIPE_GARBAGE (g80_wear_leveling.c) */
 
 #endif

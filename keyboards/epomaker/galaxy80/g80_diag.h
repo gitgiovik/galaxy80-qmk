@@ -94,7 +94,46 @@ enum g80_wipe_reason {
     G80_WIPE_LAYOUT,       /* eeconfig good, layout byte of another layout: VIA data re-initialised */
     G80_WIPE_WL_FAIL,      /* full init while the flash backend is latched (RAM only this session) */
     G80_WIPE_BLANK,        /* blank band (first boot, or the first boot after flashing): full init */
+    G80_WIPE_GARBAGE,      /* the band held no data and a state log this firmware never writes (random
+                            * bytes, old code): full init, not counted as a loss */
 };
+
+/* Flash backend diagnostic (v1.1.1, RAM only, this boot; g80_wear_leveling.c). Read through VIA id 35
+ * page 2 and id 38 (g80_via.c). Separate from g80_diag_t, whose layout is fixed. */
+enum g80_wl_op {
+    G80_WLOP_NONE = 0,
+    G80_WLOP_PRECHECK,     /* a program target line did not read erased */
+    G80_WLOP_PROG_STATUS,  /* a page program kept STATUS.ERR set, also after erase + retry */
+    G80_WLOP_PROG_VERIFY,  /* a page program did not read back, also after erase + retry */
+    G80_WLOP_ERASE_VERIFY, /* a sector not erased after PER, 0xFF page program and PER again */
+    G80_WLOP_ST_FULL,      /* (reserved) */
+    G80_WLOP_RANGE,        /* a flash operation outside 0xF6C0..0xFF80 refused */
+    G80_WLOP_CONSOLIDATE,  /* the consolidation could not complete (state log full) */
+};
+/* cnt[] */
+enum g80_wl_cnt {
+    G80_WLC_ERASE = 0,  /* sector erased by PER (E1 holds) */
+    G80_WLC_PER_FAIL,   /* a PER that left the sector non-erased (diagnosis B) */
+    G80_WLC_OVERWRITE,  /* the 0xFF page program over the non-erased sector erased it: the page
+                         * program overwrites (sets bits), it does not AND */
+    G80_WLC_RETRY,      /* a page program that verified only at a retry (again, or after an erase if the
+                         * page held nothing else) */
+};
+typedef struct {
+    uint8_t  op;     /*  0 enum g80_wl_op of the first latch */
+    uint8_t  status; /*  1 FLASH_STATUS after the last flash op */
+    uint8_t  ctrl;   /*  2 FLASH_CTRL right after that op */
+    uint8_t  probe;  /*  3 single-word program probe: 0 not run, 0x80 | 1 if the word took */
+    uint16_t addr;   /*  4 flash address of the latch */
+    uint16_t lvd;    /*  6 SYS0_LVDCTRL at the latch */
+    uint32_t exp;    /*  8 expected word at addr */
+    uint32_t got;    /* 12 word read at addr */
+    uint8_t  cnt[4]; /* 16 enum g80_wl_cnt, saturating at 255 */
+    uint16_t pmask;  /* 20 probe: other words of the page that changed (bit k = word k) */
+    uint16_t rsvd;   /* 22 */
+    uint32_t pword;  /* 24 probe: value of the first word that changed */
+} g80_wl_diag_t;
+extern g80_wl_diag_t g80_wl_diag;
 
 /* Offsets pasted into the fault-path assembly (galaxy80.c), tied to the struct in g80_diag.c. */
 #define G80_DIAG_OFF_FAULT_COUNT 17

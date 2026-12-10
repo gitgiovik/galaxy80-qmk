@@ -339,6 +339,49 @@
                 0,
                 36
               ]
+            },
+            {
+              "label": "Flash check (read only)",
+              "type": "dropdown",
+              "options": [
+                [
+                  "OK (no flash failure)",
+                  0
+                ],
+                [
+                  "Failed: target not erased",
+                  1
+                ],
+                [
+                  "Failed: program error flag",
+                  2
+                ],
+                [
+                  "Failed: program read-back",
+                  3
+                ],
+                [
+                  "Failed: erase read-back",
+                  4
+                ],
+                [
+                  "Failed: state log full",
+                  5
+                ],
+                [
+                  "Failed: address out of range",
+                  6
+                ],
+                [
+                  "Failed: consolidation",
+                  7
+                ]
+              ],
+              "content": [
+                "id_g80_wl_diag",
+                0,
+                38
+              ]
             }
           ]
         },

@@ -10,7 +10,7 @@ Flash layout (VIA image): 0xF6C0 / 0xF700 scratch sectors, 0xF740 / 0xF780 state
 import os, sys, struct, random, gc
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from g80emu import *
-from g80emu import torn_op
+from g80emu import torn_op, torn_page, FMC_PROG, FMC_ERASE
 from via_host import G80Via, run_until, via_sync, boot_to_loop
 
 AUX0, ST0, WL0, WL1 = 0xF6C0, 0xF740, 0xF7C0, 0xFFC0
@@ -83,7 +83,9 @@ def model_boot(flash):
     h = fnv64a(main)
     path = 'plain'
     trust = False
-    if st[0] == ST_BEGIN:
+    # armed only by BEGIN followed by erased / COPY / PHASE2 words (anything else is garbage, v1.1.1)
+    # or one of them torn: a torn program keeps every 1-bit of its target, the COPY tag or PHASE2)
+    if st[0] == ST_BEGIN and all(w == 0xFFFFFFFF or w & ST_PHASE2 == ST_PHASE2 or (w >> 24) & 0xC6 == 0xC6 for w in st[1:]):
         if h == stored:
             path = 'st-clear'
         elif ST_PHASE2 in st[1:]:
@@ -109,21 +111,33 @@ def model_boot(flash):
     return dict(cache=bytes(cache), path=path, hash_ok=ok, failed=failed, log_end=end)
 
 
-def apply_ops(flash, ops, torn=None):
-    """apply recorded ops ('E'|'P', addr, words, ...) to a bytearray copy of the flash; torn = (op, rnd):
-    one more op, cut half-way (g80emu.torn_op)"""
+def apply_ops(flash, ops, torn=None, prog=None, erase=None):
+    """apply recorded ops ('E'|'P', addr, words, ...) to a bytearray copy of the flash, under the flash
+    controller model of the process (g80emu.FMC_PROG / FMC_ERASE; Rec records a page model's program as
+    the 16 words of the page after it, at the page base); torn = (op, rnd): one more op, cut half-way
+    (g80emu.torn_op / torn_page)"""
+    prog = prog or FMC_PROG
+    erase = erase or FMC_ERASE
     f = bytearray(flash)
     for o in ops:
         if o[0] == 'E':
             p = o[1] & ~63
-            f[p:p + 64] = b'\xff' * 64
+            if erase in ('ff', 'noop_if_lvden'):     # (LVD is armed in board_init: noop_if_lvden = noop
+                f[p:p + 64] = b'\xff' * 64            #  for the firmware's ops; recorded ops are replayed as ff)
+            elif erase == 'zero':
+                f[p:p + 64] = b'\x00' * 64
+        elif prog != 'and_words':
+            struct.pack_into('<16I', f, o[1] & ~63, *o[2])
         else:
             for i, w in enumerate(o[2]):
                 p = o[1] + 4 * i
                 struct.pack_into('<I', f, p, struct.unpack_from('<I', f, p)[0] & w)
     if torn is not None:
         o, rnd = torn
-        torn_op(f, 'ERASE' if o[0] == 'E' else 'PROGRAM', o[1], o[2], rnd)
+        if o[0] == 'P' and prog != 'and_words':
+            torn_page(f, o[1] & ~63, o[2], prog, rnd)
+        elif not (o[0] == 'E' and erase != 'ff'):
+            torn_op(f, 'ERASE' if o[0] == 'E' else 'PROGRAM', o[1], o[2], rnd)
     return f
 
 
@@ -146,6 +160,9 @@ class Rec(G80Via):
             ctx = self.flash_ctx() if self.stress else None
             if ctrl & 2:
                 self.oprec.append(('E', addr & ~63, [], round(self.t_ms(), 3), ctx, cache))
+            elif self.fmc_prog != 'and_words':
+                pg = addr & ~63
+                self.oprec.append(('P', pg, list(struct.unpack_from('<16I', self.flash, pg)), round(self.t_ms(), 3), ctx, cache))
             else:
                 self.oprec.append(('P', addr, buf, round(self.t_ms(), 3), ctx, cache))
 
@@ -341,8 +358,17 @@ def window(ops):
     i0 = next((i for i, o in enumerate(ops) if o[0] == 'E' or o[1] < WL0), None)
     if i0 is None:
         return None, None
-    ends = [i for i, o in enumerate(ops) if i > i0 and o[0] == 'E' and o[1] == ST0 + 64]
-    return i0, (ends[0] if ends else len(ops) - 1)
+    # v1.1.1: an erase of a sector already erased is skipped and a page model may clear with a 0xFF page program,
+    # so the end is the last op of the run of state-log ops that follows the first hash program (QMK's hash write)
+    h = next((i for i, o in enumerate(ops) if i > i0 and o[0] == 'P' and (o[1] & ~63) == WL0 + 1024), None)
+    if h is None:
+        return i0, len(ops) - 1
+    s = next((i for i in range(h + 1, len(ops)) if ST0 <= ops[i][1] < WL0), None)
+    if s is None:
+        return i0, len(ops) - 1
+    while s + 1 < len(ops) and ST0 <= ops[s + 1][1] < WL0:
+        s += 1
+    return i0, s
 
 
 def outcome(R, C, L, D):

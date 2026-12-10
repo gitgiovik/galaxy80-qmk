@@ -176,7 +176,8 @@ for si in range(NSESS):
         return 'BAD'
 
     def log_line(o):
-        return o[0] == 'P' and WL0 + LOG_START <= o[1] < WL1
+        # (v1.1.1 programs whole pages: the op address is the page base, the first log page is the hash page)
+        return o[0] == 'P' and WL0 + 1024 <= o[1] < WL1
 
     cls, paths = [], Counter()
     f = bytearray(base)
@@ -187,7 +188,7 @@ for si in range(NSESS):
         R = mod['cache']
         paths[mod['path']] += 1
         c = klass(R)
-        if c == 'BAD' and 0 < k < len(ops) and log_line(ops[k - 1]) and log_line(ops[k]) and ops[k][1] == ops[k - 1][1] + 4                 and klass(model_boot(apply_ops(f, [ops[k]]))['cache']) != 'BAD':
+        if c == 'BAD' and 0 < k < len(ops) and log_line(ops[k - 1]) and log_line(ops[k]) and ops[k][1] - ops[k - 1][1] in (0, 4, 64)                 and klass(model_boot(apply_ops(f, [ops[k]]))['cache']) != 'BAD':
             # QMK log limit (not the consolidation): the cut fell between the two 4 B lines of one log entry;
             # the playback applies the header line with an erased (= 0) second line
             c = 'TORN_ENTRY'
@@ -245,7 +246,7 @@ vbad = [x for x in ver_all if not x['match'] or not x['ok'] or x['ops2']]
 check('PC-8', '%d sessions, power cut at every flash op (%d cuts), classified with the recovery model: only ALL_KEPT / SESSION_LOST / '
       'PARTIAL (values the session really had), FULL_RESET = 0; %d sampled boots: firmware = model, 2nd boot 0 ops' % (
           NSESS, sum(total_cls.values()), len(ver_all)),
-      total_cls.get('FULL_RESET', 0) == 0 and total_cls.get('BAD', 0) == 0 and len(ver_all) >= 136 and not vbad,
+      total_cls.get('FULL_RESET', 0) == 0 and total_cls.get('BAD', 0) == 0 and len(ver_all) >= (136 if NSESS >= 7 else 13 * NSESS) and not vbad,
       'classes %s (TORN_ENTRY = a cut between the 2 lines of one QMK log entry: the last bytes of that entry read 0; a QMK log '
       'limit, not the consolidation, also on the old firmware); verify mismatches %d %s' % (dict(total_cls), len(vbad), vbad[:4]),
       dict(sessions=sessions))

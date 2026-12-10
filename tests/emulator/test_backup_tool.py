@@ -134,7 +134,7 @@ import re
 ver = re.search(r'G80_FW_VERSION\s+"(\d)\.(\d)\.(\d)"', ver_h).groups()
 code = int(ver[0]) * 100 + int(ver[1]) * 10 + int(ver[2])
 by = {n['content'][2]: n for n in items}
-ro = all(by[i]['type'] == 'dropdown' and ('read only' in by[i]['label'].lower()) for i in (33, 34, 35, 36))
+ro = all(by[i]['type'] == 'dropdown' and ('read only' in by[i]['label'].lower()) for i in (33, 34, 35, 36, 38))
 opt = [o for o in by[33]['options'] if o[1] == code]
 fwcode = raw(m, [0x08, 0, 33])[0][3]
 answered = []
@@ -149,9 +149,11 @@ a37_end = raw(m, [0x08, 0, 37, 160, 26])[0]
 a37_bad = raw(m, [0x08, 0, 37, 170, 26])[0]
 a37_len = raw(m, [0x08, 0, 37, 0, 27])[0]
 a38 = raw(m, [0x08, 0, 38])[0]
-ok = (ids == list(range(2, 37)) and 37 not in ids and ro and len(opt) == 1 and opt[0][0] == '.'.join(ver) and fwcode == code
-      and not unh and a37[0] == 0x08 and a37_end[0] == 0x08 and a37_bad[0] == 0xFF and a37_len[0] == 0xFF and a38[0] == 0xFF)
-check('F-VIA-4', 'via json against the firmware: ids 2..36 listed (37 hidden), 33..36 read-only, version option %s = id-33 answer %d, every listed id answered, 37 bounded, 38 refused' % ('.'.join(ver), code), ok,
+a38_set = raw(m, [0x07, 0, 38, 5])[0]       # id 38 (v1.1.1 flash check) is read-only: a set is ignored
+a39 = raw(m, [0x08, 0, 39])[0]
+ok = (ids == list(range(2, 37)) + [38] and 37 not in ids and ro and len(opt) == 1 and opt[0][0] == '.'.join(ver) and fwcode == code
+      and not unh and a37[0] == 0x08 and a37_end[0] == 0x08 and a37_bad[0] == 0xFF and a37_len[0] == 0xFF and a38[0] == 0x08 and a38[3] == 0 and a38_set[0] == 0x07 and a39[0] == 0xFF)
+check('F-VIA-4', 'via json against the firmware: ids 2..36 and 38 listed (37 hidden), 33..36 and 38 read-only, version option %s = id-33 answer %d, every listed id answered, 37 bounded, 38 answers op 0 (no flash failure), 39 refused' % ('.'.join(ver), code), ok,
       'ids=%s..%s n=%d ro=%s opt=%s fw=%s unhandled=%s 37:%02x/%02x/%02x/%02x 38:%02x' % (ids[0], ids[-1], len(ids), ro, opt, fwcode, unh, a37[0], a37_end[0], a37_bad[0], a37_len[0], a38[0]))
 
 # T-VIA-37

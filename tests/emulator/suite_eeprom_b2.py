@@ -48,9 +48,16 @@ def check(tid, name, ok, detail):
     print('%s  %-13s %s :: %s' % ('PASS' if ok else 'FAIL', tid, name, detail), flush=True)
 
 
+def new_words(mm, a, w):
+    """(address, value) of each word a program changes (v1.1.1 programs whole pages, re-writing the words a page
+    already holds: the predicates look at what a program adds, whatever the flash controller model)"""
+    return [(a + 4 * i, v) for i, v in enumerate(w) if struct.unpack_from('<I', mm.flash, a + 4 * i)[0] != v]
+
+
 class FailRec(Rec):
-    """Rec with one injectable program failure: the program op for which fail(m, addr, words) is true (first match
-    only) is recorded in fail_hits but leaves the cells as they are, so its read-back fails."""
+    """Rec with an injectable program failure: every program op for which fail(m, addr, words) is true (a genuine
+    fault: v1.1.1 retries a failed page program after an erase, so the retry fails too) is recorded in fail_hits
+    but leaves the cells as they are, so its read-back fails."""
     def __init__(self, *a, fail=None, **k):
         self.fail = fail
         self.fail_hits = []
@@ -59,7 +66,7 @@ class FailRec(Rec):
     def fmc_start(self, pc):
         ctrl = self.reg[FMC + 8]
         addr = self.reg[FMC + 0x10]
-        if (ctrl & 3) == 1 and self.fail is not None and not self.fail_hits and self.fail(self, addr, list(self.flash_buf)):
+        if (ctrl & 3) == 1 and self.fail is not None and self.fail(self, addr, list(self.flash_buf)):
             self.fail_hits.append((round(self.t_ms(), 3), addr, list(self.flash_buf), self.boot_index))
             self.note('INJECT: program at %#x does not verify' % addr)
             self.flash_buf = []
@@ -95,8 +102,10 @@ def ok_sys(m):
     return not m.faults and m.isp is None and not m.lockup
 
 
-def ops_after(m, t):
-    return [o for o in m.oprec if o[3] > t]
+def ops_after(m, t, page=None):
+    """ops after t; the erases of page (the sector of the last failing program: the verified erase that ends in the
+    latch) are not counted"""
+    return [o for o in m.oprec if o[3] > t and not (o[0] == 'E' and o[1] == page)]
 
 
 def erased_programs(start_flash, oprec):
@@ -111,9 +120,9 @@ def erased_programs(start_flash, oprec):
             for i, w in enumerate(o[2]):
                 p = o[1] + 4 * i
                 old = struct.unpack_from('<I', f, p)[0]
-                if old != 0xFFFFFFFF:
+                if old != 0xFFFFFFFF and old != w:      # (a whole-page program re-writes the words it holds)
                     bad.append(hex(p))
-                struct.pack_into('<I', f, p, old & w)
+                struct.pack_into('<I', f, p, w if FMC_PROG != 'and_words' else old & w)
     return bad
 
 
@@ -137,20 +146,21 @@ B4 = B.b4_image()
 
 # ------------------------------------------------------------------ T-WL-FAIL at boot
 preds = {
-    'BEGIN': lambda mm, a, w: ST0 <= a < WL0 and w[:1] == [ST_BEGIN],
+    'BEGIN': lambda mm, a, w: ST0 <= a < WL0 and ST_BEGIN in [v for _, v in new_words(mm, a, w)],
     'scratch': lambda mm, a, w: AUX0 <= a < ST0,
     'main': lambda mm, a, w: WL0 <= a < WL0 + 1024,
-    'PHASE2': lambda mm, a, w: ST0 <= a < WL0 and w[:1] == [ST_PHASE2],
-    'hash': lambda mm, a, w: a == WL0 + 1024,
+    'PHASE2': lambda mm, a, w: ST0 <= a < WL0 and ST_PHASE2 in [v for _, v in new_words(mm, a, w)],
+    'hash': lambda mm, a, w: any(p in (WL0 + 1024, WL0 + 1028) for p, _ in new_words(mm, a, w)),
 }
 exp = model_boot(B4)['cache']
 for name, pred in preds.items():
     m = mkf(B4, fail=pred)
     boot_to_loop(m, 300)
-    hit = m.fail_hits[:1]
+    hit = m.fail_hits[-1:]
     t_f = hit[0][0] if hit else 1e9
     d = diag(m)
-    cache, dg, after, ok1 = m.wl_cache(), degraded(m), len(ops_after(m, t_f)), m.first_main_loop_t is not None and ok_sys(m)
+    cache, dg, ok1 = m.wl_cache(), degraded(m), m.first_main_loop_t is not None and ok_sys(m)
+    after = len(ops_after(m, t_f, hit[0][1] & ~63 if hit else None))
     fl = bytes(m.flash)
     m = None
     r1, r2 = boot_twice(TMP, NM, fl, 50)
@@ -176,13 +186,14 @@ def runtime_fail(pred, extra_writes=0):
     m.call('rgb_matrix_sethsv_noeeprom', 10, 200, 77, max_insn=5000000)
     m.uc.mem_write(m.sym['g80_save_rgb'], b'\x01')
     run_until(m, m.t_ms() + 4000, step=5.0)
-    hit = m.fail_hits[:1]
+    hit = m.fail_hits[-1:]
     t_f = hit[0][0] if hit else 1e9
-    after_fail = len(ops_after(m, t_f))
+    pg = hit[0][1] & ~63 if hit else None
+    after_fail = len(ops_after(m, t_f, pg))
     for i in range(extra_writes):
         m.call('eeconfig_update_kb', 0x1000 + i * 0x101, max_insn=50000000)
         run_until(m, m.t_ms() + 50)
-    after_all = len(ops_after(m, t_f))
+    after_all = len(ops_after(m, t_f, pg))
     ops = m.oprec[n0:]
     i0 = next((i for i, o in enumerate(ops) if o[0] == 'E' or o[1] < WL0), None)
     C = ops[i0][5] if i0 is not None else None
@@ -196,7 +207,7 @@ def runtime_fail(pred, extra_writes=0):
     return res
 
 
-r = runtime_fail(lambda mm, a, w: ST0 <= a < WL0 and w[:1] == [ST_PHASE2])
+r = runtime_fail(lambda mm, a, w: ST0 <= a < WL0 and ST_PHASE2 in [v for _, v in new_words(mm, a, w)])
 o = outcome(r['r1']['cache'], r['C'], r['L'], D) if r['C'] is not None else ('?', '?')
 check('T-WL-FAIL-rt', 'runtime consolidation (deferred save fills the log), PHASE2 word does not verify: latched (0 ops after), '
       'FLASH_FAIL flag; reboot = data of the consolidation start (KEPT / LAST_LOST / PARTIAL), never the defaults; 2nd reboot 0 ops',

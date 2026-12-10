@@ -807,12 +807,14 @@ if want(7):
     first_er = next((i for i, o in enumerate(ops) if o[0] == 'ERASE' or o[1] < 0xF7C0), None)
     last_cons = None
     if first_er is not None:
-        hl = 0
-        for i_, o in enumerate(ops[first_er:], first_er):
-            hl += o[0] == 'ERASE' and o[1] >= 0xFBC0
-            if hl >= 16 and o[0] == 'ERASE' and o[1] == 0xF780:
-                last_cons = i_
-                break
+        # v1.1.1: sectors already erased are not erased again and programs are whole pages: the end is the last
+        # op of the run of state-log ops (0xF740..0xF7BF) after the first program of the hash page 0xFBC0
+        h = next((i_ for i_ in range(first_er, len(ops)) if ops[i_][0] == 'PROGRAM' and (ops[i_][1] & ~63) == 0xFBC0), None)
+        s = next((i_ for i_ in range(h + 1, len(ops)) if 0xF740 <= ops[i_][1] < 0xF7C0), None) if h is not None else None
+        if s is not None:
+            while s + 1 < len(ops) and 0xF740 <= ops[s + 1][1] < 0xF7C0:
+                s += 1
+            last_cons = s
     n_ops = len(ops)
     m = None
     # fixed points: the consolidation start, its first ops, its middle, its last ops (hash, state clear),

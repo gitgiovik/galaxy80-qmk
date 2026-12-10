@@ -97,7 +97,7 @@ three markers: the QMK settings magic (bytes 0..1), the VIA magic (37..39) and t
 All the flash work of a re-initialisation (about 110 erases and 1400 writes) is therefore over before the PC starts to
 enumerate the keyboard; before v1.1.0 it ran with USB already connected and could make the enumeration fail. The reason is
 kept in the reset record (VIA id 35, byte 18: 1 settings magic repaired, 2 VIA magic repaired, 3 factory reset, 4 data
-lost, 5 other layout, 6 flash failure, 7 blank band); a "data lost" or "flash failure" re-initialisation also counts in
+lost, 5 other layout, 6 flash failure, 7 blank band, 8 band of garbage); a "data lost" or "flash failure" re-initialisation also counts in
 the persistent reset counter (cause 9 = wipe).
 
 If the flash itself fails (a write that does not read back, a consolidation that cannot finish), the keyboard keeps the
@@ -112,6 +112,44 @@ lost at the next restart, so: unplug and replug the keyboard, then restore the s
 ([backup.md](backup.md); the backup tool refuses to restore into a latched keyboard and marks a dump taken then
 `"persisted": false`). The latch does not keep the keyboard awake: the deep-sleep / LED-off gate looks at the pending
 saves only (`g80_save_pending()`), and the latch discards them, so a latched keyboard on battery still sleeps.
+
+### Flash primitives (v1.1.1, after the v1.1.0 "flash failure at every boot")
+
+v1.1.0 latched at the first boot after flashing on real hardware (record: wipe 6, flags 0x01, VIA 36 = 2) while the
+emulator passed. It relied on two flash behaviours nobody had checked on this chip: an erase (PER) leaves a sector at
+0xFF (E1), and a program of one word leaves the other 15 words of its 64-byte page alone (P1). Its first consolidation
+always runs on the band the flasher left (all 0x00), and any departure from E1 or P1 there latches. Which one fails is
+not known (research/qmk/17-stability-audit/wlfail-verdict.md), so v1.1.1 depends on neither:
+
+* The ChibiOS flash driver is no longer used. `g80_wear_leveling.c` drives the controller the way the stock firmware
+  does: every program is a whole 64-byte page (CTRL = PG, ADDR = page, 16 DATA words, START), built by reading the page
+  and changing the words to write; then STATUS.ERR is checked and all 16 words are read back. A mismatch is programmed
+  once more and, only on a page that held nothing else, once more after an erase (a log, state-log or hash page with
+  earlier words is never erased to retry: a failed retry or a cut would lose those words).
+* Every erase is read back. A sector already at 0xFF is not erased again; one that does not read 0xFF after PER gets a
+  page program of 0xFF and, if that does not do it either, one more PER. Only then does it latch.
+* Flash operations outside 0xF6C0..0xFF80 (page addresses) are refused (latch, op 6); the boot-flag sector 0xFFC0 is
+  never touched.
+* A band that is all 0x00 or all 0xFF reads as "blank" (wipe 7); a state log this firmware never writes (random
+  bytes, the flasher's zeros) is not taken as a cut consolidation and is erased (verified) by the next one; with no
+  valid data the reason is 8 (garbage). Neither is counted as a loss.
+* What happened is kept in RAM in `g80_wl_diag` (28 bytes, this boot only), read with VIA value id 38 or id 35 page 2
+  ([via.md](via.md)), shown as "Flash check" in the VIA menu: byte 0 the operation of the first latch (0 none,
+  1 target not erased, 2 program error flag, 3 program read-back, 4 erase read-back, 6 address out of range,
+  7 consolidation), 1 FLASH STATUS and 2 CTRL after the last operation, 3 the probe result, 4..5 the latch address,
+  6..7 SYS0 LVDCTRL, 8..11 the expected word, 12..15 the word read, 16..19 counters (PER that erased, PER that did
+  not, 0xFF page programs that erased a sector, page programs that verified only after the retry), 20..21 / 24..27
+  the probe mask and the first changed word.
+* The probe: the first consolidation of a boot programs a single DATA word into the scratch sector it has just
+  erased, records whether the other 15 words changed (they do if the controller writes the whole page from its
+  buffer), then erases the sector again. After the first boot on a freshly flashed band the counters and the probe
+  answer which model the chip follows: PER works and the probe mask is non-zero = the page model (diagnosis A); PER
+  failing while the 0xFF page program erases = diagnosis B.
+
+The emulator models both (tests/emulator/g80emu.py, `G80_FMC`: programs `and_words` / `page_stale` /
+`page_overwrite`, erase `ff` / `noop` / `zero` / `noop_if_lvden`; default `page_stale:ff`) and
+`tools/dev/g80_check.sh` runs the flash-writing suites under five of them. suite_wlf.py WLF-1 boots the released
+v1.1.0 .bin and reproduces the hardware record under both diagnoses.
 
 ## Diagnostica
 
@@ -134,7 +172,8 @@ pulled.
 Record layout (page 0 = bytes 0..28): 0 cause; 1 last USB state (5 = suspended, +0x80 = PHY off); 2..5 counters (USB
 suspends, forced wake-ups, USB restarts, stuck-endpoint recoveries); 6..7 uptime in units of 1.024 s; 8..15 the same for
 the previous boot; 16 raw reset flags; 17 faults in this power session; 18 settings repair reason (1 settings magic
-repaired, 2 VIA magic repaired, 3 factory reset, 4 data lost, 5 other layout, 6 flash failure, 7 blank band); 19 flags
+repaired, 2 VIA magic repaired, 3 factory reset, 4 data lost, 5 other layout, 6 flash failure, 7 blank band, 8 band of
+garbage); 19 flags
 (0x01 = flash writes stopped); 21 start-up stage; 22..23 boots since the record was created; 24..27 address of the
 last fault; 28 its caller. Page 1 adds bytes 32..39 (record check words) and the persistent counter of abnormal restarts
 (bits 16..23 of the settings word) with the cause of the last one (bits 24..27); this one survives unplugging.
@@ -193,6 +232,26 @@ of the real flash cells when the power fails during one operation has not been m
   magic is repaired. One case remains: a damaged entry that lands on the layout byte (41) with another value reads as an
   EEPROM layout change and re-creates the VIA data (keymaps, macros, colours, the second settings word); the QMK settings
   stay.
+* **Torn page programs (v1.1.1).** Every program now rewrites a whole 64-byte page, so a cut inside one can disturb
+  the other words of that page too, not only the 4 bytes being written. How much depends on the chip: if a page
+  program only adds 0-bits (the words already there are written again with their own value) a word that does not
+  change is not disturbed and the case is the one above; if the controller erases the page internally the whole
+  page can come back wrong. That page is a log page holding up to 15 earlier entries, a sector of main, a scratch
+  sector or a state-log page. The consolidation is unaffected (main sector i is only rewritten after its copy and
+  the COPY word are in place, and the boot recovery checks the copy's crc); the log is: a torn log-page program can
+  lose the entries already in that page, the same class of damage as a torn entry above (at most those bytes come
+  back old or wrong, a damaged magic is repaired). The worst page is the first one of the hash area (0xFBC0): it
+  holds the 8-byte hash of the consolidated copy and the first 14 log words, so a torn program of one of the first
+  log entries after a consolidation can damage the hash, and QMK then takes zeros as the base: the boot check
+  can re-create the defaults. Window: a few milliseconds, once per consolidation cycle. suite_wlf.py WLF-4 counts these
+  outcomes: in the v1.1.1 sweeps (about 45 torn cuts per model over an Apply that consolidates) 0 DEFAULTS and 1 to 6
+  OTHER (some bytes neither old nor new) per model, every boot healthy and none latched.
+  Decision for v1.1.1 (review F3): keep the layout. The state log redesign (two sectors used alternately, each update
+  a full state record with a sequence number and a crc, so a torn write leaves the previous one) and moving the
+  write log off the hash page (backing addresses 1032.. mapped one page further, 56 bytes less log) both change the
+  on-flash layout and the power-cut models, and the image has 548 bytes of flash left against a floor of 512. They are
+  the plan for the release after the hardware check, and only if the check shows the page-overwrite behaviour; with
+  an AND-only page program (the probe mask and the counters tell) the risk is the one of v1.1.0.
 * Two QMK limits that the consolidation does not change (the old firmware has them too): a cut between the two 4-byte
   lines of one log entry makes the last bytes of that entry read 0 (a settings word or up to 4 colour bytes); and QMK's
   `eeconfig_init()` writes its valid marker before the fields, so a cut during the first boot after a factory reset can

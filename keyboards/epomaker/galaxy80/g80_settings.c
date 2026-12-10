@@ -257,7 +257,7 @@ static void g80_boot_check(void) {
         why = G80_WIPE_LAYOUT;
     } else {
         eeconfig_init(); /* eeconfig_init_via(), eeconfig_init_kb(): per-key defaults + layout byte */
-        why = g80_diag.live.cause == G80_RST_FRST ? G80_WIPE_FRST : g80_wl_blank ? G80_WIPE_BLANK : G80_WIPE_MAGIC;
+        why = g80_diag.live.cause == G80_RST_FRST ? G80_WIPE_FRST : g80_wl_blank ? g80_wl_blank : G80_WIPE_MAGIC;
     }
     if (wear_leveling_degraded) {
         why = G80_WIPE_WL_FAIL; /* nothing of it reached the flash: RAM only for this session */

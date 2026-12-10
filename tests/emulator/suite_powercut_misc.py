@@ -9,7 +9,7 @@
          boots each: the data is the old data or the defaults; the 2nd boot does 0 ops; the format erases
          the state log first (no stale scratch can be restored after a format: every cut inside the format
          boots on the plain path).
-  PC-4b  the boot from a blank area (first boot after flashing over an erased EEPROM): a cut at every
+  PC-4b  the boot from an erased area (all 0xFF; the .bin's 0x00 band is PC-5-flash and suite_wlf WLF-2): a cut at every
          --step-th op (+ ends), two boots each: defaults, 2nd boot 0 ops.
   PC-6   a healthy boot does 0 flash ops, also in the 3 s after it; a normal session (remaps, lighting,
          Apply with room in the log) writes only log lines (no erase, nothing in the aux sectors).
@@ -88,7 +88,10 @@ if want('4a'):
     ks = sorted(set(list(range(0, nf + 1)) + list(range(nf, len(ops) + 1, STEP)) + [len(ops) - 1, len(ops)]))
     cnt, bad, paths = cut_sweep(pre, ops, ks, old, B.D)
     first = ops_f[0] if ops_f else None
-    st_first = first is not None and first[0] == 'E' and first[1] == ST0 and ops_f[1][0] == 'E' and ops_f[1][1] == ST0 + 64
+    # the state log is clear before anything else is touched (v1.1.1 skips the erase of a sector already erased and
+    # may clear with a 0xFF page program: checked on the flash, not on the op kinds)
+    j = next((i for i, o in enumerate(ops_f) if not ST0 <= o[1] < WL0), len(ops_f))
+    st_first = first is not None and apply_ops(pre, ops_f[:j])[ST0:WL0] == b'\xff' * (WL0 - ST0)
     fmt_paths = Counter(model_boot(apply_ops(pre, ops[:k]))['path'] for k in range(0, nf + 1))
     check('PC-4a', 'factory reset (eeconfig_disable) + reboot: cut at every op of the format (%d) and every %d. op of the reboot (%d ops): '
           'old data or defaults, never a mix (except QMK-INIT-ORDER: eeconfig_init writes its magic before the fields, reported); 2nd '
@@ -168,13 +171,14 @@ if want('7'):
     loop_after = m.main_loop_hits - hits0
     resets = list(m.resets)
     gap = m.max_feed_gap
-    me = sum(o[0] == 'E' and WL0 <= o[1] < WL0 + 1024 for o in ops[i0:i1 + 1]) if i0 is not None else 0
+    # main sectors rewritten (v1.1.1 does not erase a sector already erased: counted by the pages programmed)
+    me = len({o[1] & ~63 for o in ops[i0:i1 + 1] if o[0] == 'P' and WL0 <= o[1] < WL0 + 1024}) if i0 is not None else 0
     m = None
     dur = (t1c - t0c) if t0c is not None else None
     ok = (dur is not None and dur <= 2200 and me == 16 and not resets and gap < 0.5 and loop_after > 100 and green and green[0] >= t1c)
     check('PC-7', 'worst-case consolidation (16 sectors, Apply of 88 keys) with the stall model (program 2 ms, erase 20 ms): <= 2.2 s, '
           'no watchdog reset, WDT feed gap < 500 ms, the main loop runs again, the green flash starts after the consolidation', ok,
-          'consolidation %s ms (%s .. %s ms, %d main erases, %d ops), resets %s, WDT feed gap max %.1f ms, main-loop passes after %d, '
+          'consolidation %s ms (%s .. %s ms, %d main sectors rewritten, %d ops), resets %s, WDT feed gap max %.1f ms, main-loop passes after %d, '
           'VIA replies at Apply+%s ms, green flash at Apply+%s ms' % (
               None if dur is None else round(dur), t0c, t1c, me, (i1 - i0 + 1) if i0 is not None else 0, resets, gap * 1e3, loop_after,
               replies, [round(t - t_ap, 1) for t in green[:2]]))

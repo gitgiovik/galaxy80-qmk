@@ -659,7 +659,9 @@ if want('E-L1') or want('E-L2') or want('E-L3') or want('E-L4') or want('E-L5') 
         # they can not interleave with an efl call. Retry 1 ms later until the thread is outside efl_*.
         # (phase C: also the flash driver's busy wait and the wear-leveling / backing-store layers, which
         # the first-boot format now runs through in more steps)
-        if mm.sym.func(mm.cur_pc()).startswith(('efl', 'sn32_flash', 'backing_store', 'wear_leveling')):
+        if mm.sym.func(mm.cur_pc()).startswith(('efl', 'sn32_flash', 'backing_store', 'wear_leveling', 'g80_fmc', 'g80_prog',
+                                                 'g80_erase', 'g80_latch', 'g80_diff', 'g80_st_', 'g80_fnv', 'g80_main_fnv',
+                                                 'g80_copy_word')):
             mm.inject.append((mm.t_ms() + 1, via_write))
             return
         mm.in_stall = False
@@ -915,7 +917,7 @@ if want('E-L16'):
         budget[kind] = dict(heap=sy['__heap_end__'] - sy['__heap_base__'], flag=b[0xFFFC:].hex(), eeprom_zero=not any(b[0xF6C0:0xFFC0]),
                             last_code=max(i for i in range(0xF6C0) if b[i]) + 1)
     ok = all(v['heap'] >= 512 and v['flag'] == '5555aaaa' and v['eeprom_zero'] and v['last_code'] <= 0xF6C0 for v in budget.values())
-    check('E-L16a', 'memory: code+data below 0xF6C0, wear-leveling aux sectors + EEPROM area blank in the image, flag 0xAAAA5555 at 0xFFFC, free RAM >= 512 B (all images)', ok,
+    check('E-L16a', 'memory: code+data below 0xF6C0, wear-leveling aux sectors + EEPROM area all 0x00 in the image (the .bin padding), flag 0xAAAA5555 at 0xFFFC, free RAM >= 512 B (all images)', ok,
           ' '.join('%s: last code byte %#x, free RAM %d B;' % (k, v['last_code'], v['heap']) for k, v in budget.items()))
     m = None
     m = mk('default')

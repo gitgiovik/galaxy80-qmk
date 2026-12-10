@@ -98,10 +98,11 @@ enum g80_via_value {
     G80_VIA_LED_OFF,      /* 32 dropdown: LEDs off after (wired and wireless) */
     G80_VIA_FW_VERSION,   /* 33 dropdown, read-only: firmware version */
     G80_VIA_PK_UNSAVED,   /* 34 dropdown, read-only: painted colours not applied yet */
-    G80_VIA_DIAG,         /* 35 read-only: reset record (g80_diag.h), value[0] = page 0 / 1 */
+    G80_VIA_DIAG,         /* 35 read-only: reset record (g80_diag.h), value[0] = page 0 / 1; page 2 = g80_wl_diag */
     G80_VIA_SAVE_PENDING, /* 36 read-only: 1 while a settings / per-key / EEPROM write is pending,
                            * 2 while the flash backend is latched (W4: nothing reaches the flash until the next boot) */
     G80_VIA_PK_RAW,       /* 37 not in the json: raw per-key table, [off, len <= 26, bytes] (backup tool) */
+    G80_VIA_WL_DIAG,      /* 38 read-only: flash backend diagnostic g80_wl_diag (28 B, first byte = latch op) */
 };
 
 /* id 37: bytes per packet (value[2..27] of the 29-byte value area) */
@@ -255,6 +256,7 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
                 case G80_VIA_PK_UNSAVED:
                 case G80_VIA_DIAG:
                 case G80_VIA_SAVE_PENDING:
+                case G80_VIA_WL_DIAG:
                     break;
                 case G80_VIA_PK_RAW: /* RAM only and unsaved until Apply (id 24) */
                     if (value[1] <= G80_VIA_PK_RAW_MAX && (uint16_t)value[0] + value[1] <= G80_PK_BYTES) {
@@ -352,11 +354,14 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
                 case G80_VIA_PK_UNSAVED:
                     value[0] = g80_pk_dirty;
                     break;
-                case G80_VIA_DIAG: {
+                case G80_VIA_DIAG:
                     /* page 0 (value[0] = 0): record bytes 0..28, the first is the cause (shown by the
-                     * VIA dropdown). Any other page: record bytes 29..39, then eeconfig_user (4 B,
-                     * little endian: persistent reset counter bits 16..23, its cause 24..27); the
-                     * rest of the packet is echoed as sent. */
+                     * VIA dropdown). Page 2: g80_wl_diag (as id 38). Any other page: record bytes
+                     * 29..39, then eeconfig_user (4 B, little endian: persistent reset counter bits
+                     * 16..23, its cause 24..27); the rest of the packet is echoed as sent. */
+                    if (value[0] == 2) {
+                        goto wl_diag;
+                    }
                     if (value[0]) {
                         memcpy(value, (const uint8_t *)&g80_diag + (G80_VIA_PKT - 3u), sizeof(g80_diag) - (G80_VIA_PKT - 3u));
                         memcpy(&value[sizeof(g80_diag) - (G80_VIA_PKT - 3u)], &g80_ucfg.raw, 4);
@@ -364,7 +369,10 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
                         memcpy(value, &g80_diag, G80_VIA_PKT - 3u);
                     }
                     break;
-                }
+                case G80_VIA_WL_DIAG:
+                wl_diag:
+                    memcpy(value, &g80_wl_diag, sizeof(g80_wl_diag));
+                    break;
                 case G80_VIA_SAVE_PENDING:
                     /* 2 wins: a latched session accepts every change in RAM and loses it at the next boot.
                      * Read here only: g80_save_pending() (deep-sleep gate, g80_lpm.c) does not see the latch,

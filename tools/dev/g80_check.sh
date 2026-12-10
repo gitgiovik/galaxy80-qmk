@@ -18,6 +18,9 @@
 #                   QMK toolchain lives in an MSYS2 environment)
 #   G80_QMK_ENV     shell script sourced before `qmk compile` (toolchain / venv setup)
 #   G80_JOBS        parallel test processes (default 6), G80_BUILD_JOBS make jobs (default 8)
+#   G80_FMC_MATRIX  flash controller models (tests/emulator/g80emu.py, G80_FMC = prog:erase) the boot, PC-5-flash,
+#                   eeprom_b2 and power-cut suites run under besides the default page_stale:ff (sampled options);
+#                   default "page_stale:noop page_overwrite:ff page_overwrite:noop and_words:ff", "none" = off
 #   G80_KBD, G80_OBJDUMP are exported for the tests from the build slot and the toolchain.
 # Images: via, default, debug and stage1 = the "minimal" keymap (the emulator tests address the
 # safety image by the name 'stage1').
@@ -108,30 +111,47 @@ jobs_list() {
   echo "test_backup_tool.py - t/backup_tool.txt"
   # extra suites added by work packages: tests/emulator/suite_*.py <fw_dir> (PASS/FAIL lines)
   for x in suite_*.py; do [ -f "$x" ] && echo "$x - t/${x%.py}.txt"; done
+  # flash controller matrix (v1.1.1, WL_FAIL regression): which model the SN32F240B follows is not known, so the
+  # suites that write the flash also run under the other models (options separated by '@')
+  local fm
+  for fm in ${G80_FMC_MATRIX-page_stale:noop page_overwrite:ff page_overwrite:noop and_words:ff}; do
+    [ "$fm" = none ] && continue
+    local d="t/fmc_${fm//:/_}"
+    echo "run_tests.py --block=A $d/A/console.txt $fm"
+    echo "suite_powercut.py --step=4 $d/suite_powercut.txt $fm"
+    echo "suite_powercut_misc.py --step=6 $d/suite_powercut_misc.txt $fm"
+    echo "suite_powercut_torn.py - $d/suite_powercut_torn.txt $fm"
+    echo "suite_powercut_nested.py --ksamples=5@--seeds=5 $d/suite_powercut_nested.txt $fm"
+    echo "suite_powercut_repro.py --sessions=2@--verify=8 $d/suite_powercut_repro.txt $fm"
+    echo "suite_eeprom_b2.py - $d/suite_eeprom_b2.txt $fm"
+  done
 }
 run_one() {
-  local script=$1 opt=$2 out="$OUT/$3"
+  local script=$1 opt=$2 out="$OUT/$3" fm=${4:-}
   mkdir -p "$(dirname "$out")"
   local try rc
+  if [ -n "$fm" ]; then export G80_FMC="$fm"; else unset G80_FMC; fi
+  opt="${opt//@/ }"
   # exit 139 = unicorn segfault under memory pressure (harness, not firmware): rerun, at most twice, and
   # say so in the summary. A test FAIL is never rerun.
   for try in 1 2 3; do
     if [ "$opt" = - ]; then python -u "$script" "$OUT/fw" > "$out" 2>&1
-    else python -u "$script" "$OUT/fw" "$(dirname "$out")" "$opt" > "$out" 2>&1; fi
+    else python -u "$script" "$OUT/fw" "$(dirname "$out")" $opt > "$out" 2>&1; fi
     rc=$?
     [ $rc = 139 ] || break
   done
   [ $try -gt 1 ] && echo "RETRIED $((try - 1))x after unicorn segfault" >> "$out"
+  [ -n "$fm" ] && echo "FMC MODEL $fm" >> "$out"
   echo "EXIT $rc" >> "$out"
 }
 export -f run_one; export OUT
 jobs_list > "$OUT/jobs.txt"
-xargs -P "$JOBS" -L 1 bash -c 'run_one "$0" "$1" "$2"' < "$OUT/jobs.txt"
+xargs -P "$JOBS" -L 1 bash -c 'run_one "$0" "$1" "$2" "$3"' < "$OUT/jobs.txt"
 # A block that still segfaulted after its parallel retries (unicorn crashes more often with several
 # engines alive at once) is run again on its own, one block at a time.
-while read -r script opt out; do
+while read -r script opt out fm; do
   if grep -q "^EXIT 139$" "$OUT/$out"; then
-    run_one "$script" "$opt" "$out"
+    run_one "$script" "$opt" "$out" "$fm"
     echo "RETRIED serially after parallel segfaults" >> "$OUT/$out"
   fi
 done < "$OUT/jobs.txt"
@@ -141,12 +161,15 @@ done < "$OUT/jobs.txt"
   # (paths may contain spaces: read the file list line by line, cat through find -exec)
   find "$OUT/t" -name "*.txt" ! -name "trace.txt" | sort | while IFS= read -r f; do
     n=${f#$OUT/t/}
-    p=$(grep -c "^PASS" "$f"); q=$(grep -c "^FAIL" "$f")
+    p=$(grep -c "^PASS" "$f"); q=$(grep -c "^FAIL" "$f"); kn=$(grep -c "^KNOWN" "$f")
     crash=""; { grep -qE "Traceback|Segmentation|fatal exception" "$f" || ! grep -q "^EXIT 0$" "$f"; } && crash="  CRASH (see $n)"
     grep -q "^RETRIED" "$f" && crash="$crash  ($(grep "^RETRIED" "$f"))"
+    [ "$kn" -gt 0 ] && crash="  KNOWN $kn$crash"
     printf "%-28s PASS %3d  FAIL %3d%s\n" "$n" "$p" "$q" "$crash"
   done
   echo "TOTAL PASS $(find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep -c '^PASS')  FAIL $(find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep -c '^FAIL')"
+  echo "== KNOWN lines (documented limits under one flash model, not failures)"
+  find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep "^KNOWN" | cut -c1-300
   echo "== FAIL lines"
   find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep "^FAIL" | cut -c1-300
 } >> "$OUT/SUMMARY.txt"

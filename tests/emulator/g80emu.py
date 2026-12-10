@@ -70,6 +70,48 @@ def pwm_pin(ch, pfpa_b):
     return (0, ch) if ch < 16 else (1, ch - 16)
 
 
+# Flash controller model (WL_FAIL regression, 2026-12-10): how one START programs / erases. Which one the
+# SN32F240B follows is not known (research/qmk/17-stability-audit/wlfail-verdict.md):
+#   prog  'and_words'      only the written words, each ANDed into its cell (the model before v1.1.1)
+#         'page_stale'     the whole 64 B page is replaced by a 16-slot buffer; a DATA write fills the slot
+#                          (ADDR word index + write index) & 15, the other slots keep what they held (stale,
+#                          power-on value FMC_BUF0) -- diagnosis A
+#         'page_overwrite' the whole page is replaced by the written words, the slots not written read 0xFF
+#   erase 'ff' (works), 'noop' (PER has no effect -- diagnosis B), 'zero' (PER leaves 0x00),
+#         'noop_if_lvden' (no effect while SYS0_LVDCTRL.LVDEN is set)
+# Default 'page_stale:ff' (A, consistent with the stock firmware's whole-page programs). The environment
+# variable G80_FMC = "prog:erase[:buf0hex]" selects another one for a whole test process (matrix runs).
+FMC_PROG_MODES = ('and_words', 'page_stale', 'page_overwrite')
+FMC_ERASE_MODES = ('ff', 'noop', 'zero', 'noop_if_lvden')
+
+
+def fmc_model_env():
+    import os
+    p = (os.environ.get('G80_FMC') or 'page_stale:ff').split(':')
+    prog, erase = p[0], (p[1] if len(p) > 1 else 'ff')
+    buf0 = int(p[2], 16) if len(p) > 2 else 0xFFFFFFFF
+    assert prog in FMC_PROG_MODES and erase in FMC_ERASE_MODES, 'G80_FMC=%s' % os.environ.get('G80_FMC')
+    return prog, erase, buf0
+
+
+FMC_PROG, FMC_ERASE, FMC_BUF0 = fmc_model_env()
+
+
+def torn_page(flash, page, new_words, prog, rnd):
+    """A power cut inside a page program of the page models: 'page_overwrite' (the controller erases the
+    page internally) leaves all 16 words random; 'page_stale' leaves every word that changes a random mix
+    of its old and new bits (a word rewritten with the value it holds is not disturbed)."""
+    for j in range(16):
+        o = page + 4 * j
+        old = struct.unpack_from('<I', flash, o)[0]
+        new = new_words[j]
+        if prog == 'page_overwrite':
+            v = rnd.getrandbits(32)
+        else:
+            v = (old & new) | ((old ^ new) & rnd.getrandbits(32))
+        struct.pack_into('<I', flash, o, v)
+
+
 def torn_op(flash, kind, addr, words, rnd):
     """A power cut inside one flash op (raw cells, erased = 1): a torn PROGRAM clears a random subset of
     the 0-bits it was writing; a torn ERASE sets a random subset of the sector's bits to 1."""
@@ -134,7 +176,11 @@ class G80:
 
     def __init__(self, image_path, nm_path, pressed=(), stuck_rows=0, page_erase=True, verbose=False,
                  settle_instr=None, ext_pins=None, flash_stall_us=0, flash_prog_us=None, flash_erase_us=None,
-                 stress=False):
+                 stress=False, fmc_prog=None, fmc_erase=None, fmc_buf0=None):
+        self.fmc_prog = fmc_prog or FMC_PROG
+        self.fmc_erase = fmc_erase or FMC_ERASE
+        self.fmc_buf0 = FMC_BUF0 if fmc_buf0 is None else fmc_buf0
+        self.fmc_pb = [self.fmc_buf0] * 16   # page_stale: the controller's 16-slot buffer (power-on value)
         self.img = bytearray(open(image_path, 'rb').read())
         assert len(self.img) == FLASH_SIZE
         self.sym = Syms(nm_path)
@@ -323,7 +369,7 @@ class G80:
         # see code_write); the first instruction after the FMC START inside the EFL driver ends the
         # emulation so that the write lands before the firmware can read the cells back (the
         # wear-leveling backend verifies its programs and scans its state log)
-        for f in ('efl_lld_program', 'efl_lld_start_erase_sector'):
+        for f in ('efl_lld_program', 'efl_lld_start_erase_sector', 'g80_fmc'):
             if self.sym.get(f) is not None:
                 a, end = self.sym.range(f)
                 uc.hook_add(UC_HOOK_CODE, self.on_efl_insn, begin=a, end=end - 1)
@@ -860,7 +906,8 @@ class G80:
             self.reg[a] = value & 0xF
             return
         if off == 0x04:
-            self.reg[a] &= ~(value & 4)
+            # STATUS.ERR is cleared by writing it 0 (the EFL driver's STATUS_b.ERR = 0, a read-modify-write)
+            self.reg[a] &= (value | ~4)
             return
         if off == 0x08:
             self.reg[a] = value
@@ -887,8 +934,13 @@ class G80:
                 self.power_cut = True
                 self.note('POWER CUT before flash op #%d (%s %#x)' % (len(self.flash_ops), 'ERASE' if ctrl & 2 else 'PROGRAM', addr))
                 if self.power_cut_torn is not None and ctrl & 3:
-                    # torn op: the cut lands inside this erase / program (see torn_op)
-                    torn_op(self.flash, 'ERASE' if ctrl & 2 else 'PROGRAM', addr, list(self.flash_buf), self.power_cut_torn)
+                    # torn op: the cut lands inside this erase / program (see torn_op, torn_page)
+                    if ctrl & 1 and not ctrl & 2 and self.fmc_prog != 'and_words':
+                        torn_page(self.flash, addr & ~63, self.fmc_page_words(addr, self.flash_buf, False), self.fmc_prog, self.power_cut_torn)
+                    elif ctrl & 2 and self.fmc_erase_noop():
+                        pass
+                    else:
+                        torn_op(self.flash, 'ERASE' if ctrl & 2 else 'PROGRAM', addr, list(self.flash_buf), self.power_cut_torn)
                     self.note('  torn %s at %#x' % ('ERASE' if ctrl & 2 else 'PROGRAM', addr))
             self.flash_buf = []
             self.uc.emu_stop()
@@ -915,9 +967,10 @@ class G80:
             self.flash_ops.append(('ERASE', page, self.sym.at(pc), round(self.t_ms(), 3)))
             if not (FLASH_RW_LO <= page < FLASH_RW_HI):
                 self.violations.append('FLASH erase outside EEPROM area: %#x at %s' % (page, self.sym.at(pc)))
-            if self.page_erase:
-                self.flash[page:page + 64] = b'\xff' * 64
-                self.code_write(page, b'\xff' * 64)
+            if self.page_erase and not self.fmc_erase_noop():
+                fill = b'\x00' if self.fmc_erase == 'zero' else b'\xff'
+                self.flash[page:page + 64] = fill * 64
+                self.code_write(page, fill * 64)
         elif ctrl & 1:
             n = len(self.flash_buf)
             self.flash_ops.append(('PROGRAM', addr, n * 4, self.sym.at(pc), round(self.t_ms(), 3)))
@@ -926,15 +979,41 @@ class G80:
                 self.reg[FMC + 4] |= 4
             if not (ok_range and end <= FLASH_RW_HI):
                 self.violations.append('FLASH program outside EEPROM area: %#x..%#x at %s' % (addr, end, self.sym.at(pc)))
-            for i, w in enumerate(self.flash_buf):
-                o = addr + 4 * i
-                if o + 4 <= FLASH_SIZE:
-                    old = struct.unpack_from('<I', self.flash, o)[0]
-                    struct.pack_into('<I', self.flash, o, old & w)
-                    self.code_write(o, bytes(self.flash[o:o + 4]))
+            if self.fmc_prog == 'and_words':
+                for i, w in enumerate(self.flash_buf):
+                    o = addr + 4 * i
+                    if o + 4 <= FLASH_SIZE:
+                        old = struct.unpack_from('<I', self.flash, o)[0]
+                        struct.pack_into('<I', self.flash, o, old & w)
+                        self.code_write(o, bytes(self.flash[o:o + 4]))
+            else:
+                page = addr & ~63
+                pw = self.fmc_page_words(addr, self.flash_buf, True)
+                if page + 64 <= FLASH_SIZE:
+                    struct.pack_into('<16I', self.flash, page, *pw)
+                    self.code_write(page, bytes(self.flash[page:page + 64]))
         else:
             self.violations.append('FLASH START with CTRL=%#x at %s' % (ctrl, self.sym.at(pc)))
         self.flash_buf = []
+
+    def fmc_erase_noop(self):
+        return self.fmc_erase == 'noop' or (self.fmc_erase == 'noop_if_lvden' and self.reg[SYS0 + 0x18] & 0x8000)
+
+    def fmc_page_words(self, addr, buf, commit):
+        """page models: the 16 words a program START writes to the page of addr (commit: page_stale keeps
+        the buffer for the next program)"""
+        idx = (addr >> 2) & 15
+        if self.fmc_prog == 'page_stale':
+            pb = list(self.fmc_pb)
+            for i, w in enumerate(buf):
+                pb[(idx + i) & 15] = w
+            if commit:
+                self.fmc_pb = pb
+            return pb
+        pw = [0xFFFFFFFF] * 16
+        for i, w in enumerate(buf):
+            pw[(idx + i) & 15] = w
+        return pw
 
     # ----------------------------------------------------------- SCS
     def on_scs_read(self, uc, access, addr, size, value, user):
@@ -1300,7 +1379,7 @@ class G80:
                 uc.hook_add(UC_HOOK_CODE, self.on_rawhid_entry, begin=a, end=a)
         self._efl_resume = None
         if self.flash_prog_us is not None or self.flash_erase_us is not None:
-            for name in ('efl_lld_program', 'efl_lld_start_erase_sector'):
+            for name in ('efl_lld_program', 'efl_lld_start_erase_sector', 'g80_fmc'):
                 if g(name) is not None:
                     a = g(name) & ~1
                     uc.hook_add(UC_HOOK_CODE, self.on_efl_entry, begin=a, end=a)

@@ -202,10 +202,10 @@ def run(ctx):
         ch0 = [t for t in types if t[1] == 0]
         ok = (res.get('valid') is True and res.get('ok') and len(res.get('keys', [])) == 84 and len(keys) == 94 and not wrong
               and ('color-palette', 0, 20) in ch0 and not [t for t in ch0 if t[2] == 1] and ('dropdown', 0, 19) in ch0
-              and sorted(t[2] for t in ch0) == list(range(2, 37)))
+              and sorted(t[2] for t in ch0) == list(range(2, 37)) + [38])
         check('S4-JSON-reader', 'VIA reader (@the-via/reader 1.14.4, node): definition valid; all 84 keys + 10 layout-option keys carry "li" = '
               'their rgb_matrix LED (ISO/JIS extras without LED: the neighbour LED); key painter = color-palette control; channel-0 id 1 '
-              'left to the painter protocol; bar mode on id 19; custom ids 2..36', ok,
+              'left to the painter protocol; bar mode on id 19; custom ids 2..36 and 38 (flash check)', ok,
               'valid=%s exc=%s keys=%d (+options %d) wrong li=%s, channel-0 controls=%s' % (
                   res.get('valid'), res.get('exception'), len(res.get('keys', [])), len(res.get('optionKeys', [])), wrong[:4], sorted(ch0, key=lambda t: t[2])))
 

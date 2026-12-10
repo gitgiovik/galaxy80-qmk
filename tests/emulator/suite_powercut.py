@@ -125,9 +125,15 @@ if want('1f'):
     SW['1f'] = sweep('PC-1f', 'worst case, all 16 logical sectors changed (Apply of 88 keys)', *B.trig_apply(88, 100, 6, extra=Bench.every_sector))
     if SW['1f']:
         st = SW['1f']['stats']
-        check('PC-1f-ws', 'worst case uses every sector: 16 main sector erases, 16 COPY + BEGIN + PHASE2 = 18 state words '
-              '(of 32), 16 scratch erases (+2 state erases)', st['main_erases'] == 16 and st['state_words'] == 18,
-              'main erases %d, state words %d, aux erases %d' % (st['main_erases'], st['state_words'], st['aux_erases']))
+        # v1.1.1: a sector already erased is not erased again and a program rewrites its whole page, so the sectors
+        # are counted by the pages programmed and the state words on the flash when the hash is written
+        o1, i0_, i1_ = SW['1f']['ops'], SW['1f']['i0'], SW['1f']['i1']
+        mains = {o[1] & ~63 for o in o1[i0_:i1_ + 1] if o[0] == 'P' and WL0 <= o[1] < WL0 + 1024}
+        hp = next((i for i in range(i0_, i1_ + 1) if o1[i][0] == 'P' and (o1[i][1] & ~63) == WL0 + 1024), i1_)
+        stw = sum(w != 0xFFFFFFFF for w in words(apply_ops(SW['1f']['pre'], o1[:hp]), ST0, 32))
+        check('PC-1f-ws', 'worst case uses every sector: 16 main sectors rewritten, 16 COPY + BEGIN + PHASE2 = 18 state words '
+              '(of 32) when the hash is written', len(mains) == 16 and stw == 18,
+              'main sectors programmed %d (erases %d), state words %d, aux erases %d' % (len(mains), st['main_erases'], stw, st['aux_erases']))
 json.dump({k: v['stats'] for k, v in SW.items() if v}, open(os.path.join(OUT, 'powercut_sweep_table.json'), 'w'), indent=1, default=str)
 if SW:
     print('\nSWEEP TABLE (cuts per outcome: KEPT = cache at the consolidation start, LAST_LOST = without the not-logged '
@@ -174,7 +180,7 @@ if want('5'):
     ok = (all(v['kept'] and v['ops'] == 0 and v['ok'] and v['aux_same'] for v in res.values()) and last_code <= 0xF6C0
           and not any(img[0xF6C0:0xFFC0]) and heap >= 512)
     check('PC-5', 'upgrade over the s8 user image: data kept, aux sectors (blank or holding s8 code bytes) taken as an empty state, '
-          '0 flash ops in the boot + 3 s, aux untouched; image: code ends <= 0xF6C0, 0xF6C0..0xFFBF blank, heap >= 512 B', ok,
+          '0 flash ops in the boot + 3 s, aux untouched; image: code ends <= 0xF6C0, 0xF6C0..0xFFBF all 0x00, heap >= 512 B', ok,
           'variants %s; image code end %#x, flash used %s B, free below 0xF6C0 %s B (target >= 400: %s), heap %d B' % (
               res, last_code, end, free, 'met' if free is not None and free >= 400 else 'NOT MET', heap),
           dict(variants=res, free=free, heap=heap))
@@ -186,7 +192,7 @@ if want('5'):
     # PC-5-flash: what the documented flash (sonixflasher -f <via .bin>) really does. The .bin is a full
     # 64 KiB image padded with 0x00 over 0xF6C0..0xFFBF, so the flash overwrites the aux sectors AND the
     # wear-leveling band with zeros: the stored user data are lost (docs/install.md, CHANGELOG). Checked: the
-    # flashed image boots to the defaults (= first boot on a blank band), the zero state log is not taken as
+    # flashed image boots to the defaults (= first boot on a band of all 0x00, wipe BLANK), the zero state log is not taken as
     # an interrupted consolidation, the second boot does 0 ops, and a VIA change made after it survives a
     # reboot and a power cut during the first consolidation of the new band (state log starts from zeros).
     m = booted(P0, 30)
@@ -212,7 +218,7 @@ if want('5'):
     okf = (user_cache != B.D and r1['ok'] and r2['ok'] and r1['cache'] == B.D and r2['ops'] == 0 and r2['cache'] == B.D
            and not st_active and not r1['viol'] and r3['ok'] and r3['cache'] == kc_cache and kc_cache != B.D)
     check('PC-5-flash', 'flashing the documented .bin (0x00 over 0xF6C0..0xFFBF) wipes the stored data: boot = defaults '
-          '(as on a blank band), zero state log not taken as a cut consolidation, 2nd boot 0 ops, a VIA change made '
+          '(the band reads all 0x00: wipe BLANK), zero state log not taken as a cut consolidation, 2nd boot 0 ops, a VIA change made '
           'afterwards survives a reboot', okf,
           'user data differ from defaults %s; boot1 ok %s ops %d defaults %s; boot2 ops %d defaults %s; state log active '
           '%s; violations %s; edit kept after reboot %s' % (user_cache != B.D, r1['ok'], r1['ops'], r1['cache'] == B.D,
