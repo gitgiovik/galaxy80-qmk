@@ -1,0 +1,64 @@
+diff --git a/quantum/wear_leveling/wear_leveling.c b/quantum/wear_leveling/wear_leveling.c
+index f65ff9c1..081ff255 100644
+--- a/quantum/wear_leveling/wear_leveling.c
++++ b/quantum/wear_leveling/wear_leveling.c
+@@ -612,6 +612,13 @@ static wear_leveling_status_t wear_leveling_playback_log(void) {
+     return status;
+ }
+ 
++/**
++ * Galaxy80 patch 0001: set when wear_leveling_init() kept the cache after a failure (see below), or by
++ * the backing store when it stops writing for the rest of the session. While it is set the cache is
++ * the only up-to-date copy and the backing store must refuse every write.
++ */
++bool wear_leveling_degraded;
++
+ /**
+  * Wear-leveling initialization
+  */
+@@ -631,16 +638,23 @@ wear_leveling_status_t wear_leveling_init(void) {
+     // Read the previous consolidated values, then replay the existing write log so that the cache has the "live" values
+     wear_leveling_status_t status = wear_leveling_read_consolidated();
+     if (status == WEAR_LEVELING_FAILED) {
+-        // If it failed, clear the cache and return with failure
++        // If it failed, clear the cache and return with failure.
++        // Galaxy80 patch 0001: nothing could be read, so there is nothing to keep; flag the session as
++        // degraded so that the backing store does not write a log over data it could not read.
+         wear_leveling_clear_cache();
++        wear_leveling_degraded = true;
+         return status;
+     }
+ 
+     status = wear_leveling_playback_log();
+     if (status == WEAR_LEVELING_FAILED) {
+-        // If it failed, clear the cache and return with failure
+-        wear_leveling_clear_cache();
+-        return status;
++        // Galaxy80 patch 0001: the playback (or the forced consolidation after it) failed. The cache
++        // holds the consolidated image plus the valid prefix of the log: keep it instead of zeroing it
++        // (zeros = every setting reset to its default), flag the session as degraded and report a
++        // usable cache. The backing store refuses writes while degraded, so the stored data stay as
++        // they are for the next boot.
++        wear_leveling_degraded = true;
++        return WEAR_LEVELING_SUCCESS;
+     }
+ 
+     return status;
+diff --git a/quantum/wear_leveling/wear_leveling.h b/quantum/wear_leveling/wear_leveling.h
+index 6641bc49..05f5e66f 100644
+--- a/quantum/wear_leveling/wear_leveling.h
++++ b/quantum/wear_leveling/wear_leveling.h
+@@ -20,6 +20,13 @@ typedef enum wear_leveling_status_t {
+  */
+ wear_leveling_status_t wear_leveling_init(void);
+ 
++/**
++ * Galaxy80 patch 0001: true when wear_leveling_init() kept the cache after a failed playback or forced
++ * consolidation (or could not read the backing store), or when the backing store set it after a failed
++ * write. The backing store refuses writes while it is set (until the next boot).
++ */
++extern bool wear_leveling_degraded;
++
+ /**
+  * Wear-leveling erasure.
+  *

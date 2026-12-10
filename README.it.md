@@ -56,7 +56,7 @@ Tieni premuto **Fn** (tra Alt destro e Menu):
 | Fn + | Funzione | Fn + | Funzione |
 |---|---|---|---|
 | Esc (con Shift destro) | bootloader ROM | F1..F12 | tasti multimediali |
-| Win sinistro | blocco Win | Backspace (3 s) | reset di fabbrica |
+| Win sinistro | blocco Win | Backspace (3 s) | reset di fabbrica (tieni Fn+Backspace fino al riavvio: se lasci durante i 7 lampeggi bianchi si annulla) |
 | Invio | effetto successivo | \ | colore successivo |
 | Su / Giu' | luminosita' | Destra / Sinistra | velocita' effetto |
 | T | luci tasti on/off | Shift destro | modalita' barra laterale |

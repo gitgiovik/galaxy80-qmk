@@ -11,7 +11,7 @@
 #ifdef G80_FEATURES
 
 /* First byte of the VIA custom-config block = EEPROM layout version (3 layers, 2 B per LED, effect
- * ids of the trimmed effect list). Any other value: via_init_kb() resets every VIA block (keymaps,
+ * ids of the trimmed effect list). Any other value: g80_boot_check() (g80_settings.c) resets every VIA block (keymaps,
  * macros, colours), because their addresses or meanings moved. */
 #    define G80_EE_LAYOUT 0xA8
 

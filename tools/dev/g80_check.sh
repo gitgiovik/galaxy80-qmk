@@ -45,6 +45,14 @@ MSYS="${G80_MSYS_BASH:-bash}"
 LOCK="$QMK/.build/.g80_lock_$NAME"
 mkdir -p "$QMK/.build"
 if [ $BUILD = 1 ]; then
+# the QMK tree must carry the patches of tools/patches/qmk (tools/fetch_qmk.sh applies them)
+for p in "$REPO"/tools/patches/qmk/[0-9][0-9][0-9][0-9]-*.patch; do
+  [ -f "$p" ] || continue
+  git -C "$QMK" apply --reverse --check "$p" 2>/dev/null || {
+    echo "REFUSED: $(basename "$p") is not applied to $QMK (run tools/fetch_qmk.sh with G80_QMK_DIR=$QMK, or: git -C $QMK apply $p)" >&2
+    exit 1
+  }
+done
 until mkdir "$LOCK" 2>/dev/null; do echo "waiting for build lock $LOCK"; sleep 5; done
 echo "$$ $(date)" > "$LOCK/owner"
 trap 'rm -rf "$LOCK"' EXIT
@@ -97,6 +105,7 @@ jobs_list() {
   for b in $BLOCKS; do echo "run_tests.py --block=$b t/$b/console.txt"; done
   echo "test_wireless.py - t/wireless.txt"
   echo "test_host_off.py - t/host_off.txt"
+  echo "test_backup_tool.py - t/backup_tool.txt"
   # extra suites added by work packages: tests/emulator/suite_*.py <fw_dir> (PASS/FAIL lines)
   for x in suite_*.py; do [ -f "$x" ] && echo "$x - t/${x%.py}.txt"; done
 }
@@ -129,15 +138,16 @@ done < "$OUT/jobs.txt"
 
 {
   echo "== tests"
-  for f in $(find "$OUT/t" -name "*.txt" ! -name "trace.txt" | sort); do
+  # (paths may contain spaces: read the file list line by line, cat through find -exec)
+  find "$OUT/t" -name "*.txt" ! -name "trace.txt" | sort | while IFS= read -r f; do
     n=${f#$OUT/t/}
     p=$(grep -c "^PASS" "$f"); q=$(grep -c "^FAIL" "$f")
     crash=""; { grep -qE "Traceback|Segmentation|fatal exception" "$f" || ! grep -q "^EXIT 0$" "$f"; } && crash="  CRASH (see $n)"
     grep -q "^RETRIED" "$f" && crash="$crash  ($(grep "^RETRIED" "$f"))"
     printf "%-28s PASS %3d  FAIL %3d%s\n" "$n" "$p" "$q" "$crash"
   done
-  echo "TOTAL PASS $(cat $(find "$OUT/t" -name "*.txt" ! -name "trace.txt") | grep -c '^PASS')  FAIL $(cat $(find "$OUT/t" -name "*.txt" ! -name "trace.txt") | grep -c '^FAIL')"
+  echo "TOTAL PASS $(find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep -c '^PASS')  FAIL $(find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep -c '^FAIL')"
   echo "== FAIL lines"
-  cat $(find "$OUT/t" -name "*.txt" ! -name "trace.txt") | grep "^FAIL" | cut -c1-300
+  find "$OUT/t" -name "*.txt" ! -name "trace.txt" -exec cat {} + | grep "^FAIL" | cut -c1-300
 } >> "$OUT/SUMMARY.txt"
 cat "$OUT/SUMMARY.txt"

@@ -418,7 +418,7 @@ try:
     walk(j['menus'])
 except Exception as e:
     fw_opts = 'json error %s' % e
-ver_ok = isinstance(fw_opts, list) and len(fw_opts) == 1 and fw_opts[0][1] == fwv
+ver_ok = isinstance(fw_opts, list) and fwv in [o[1] for o in fw_opts] and fw_opts[-1][1] == fwv
 ok = defaults == exp_def and back == setv and after == setv and bad_in == {26: 0, 28: 0, 32: 0} and ver_ok and ucfg == 0x527C   # g80_user_config_t layout
 check('T-VIA-ITEMS', 'VIA items 26..32: factory defaults (deep sleep never, NKRO on, snap off, low battery stock, no cap, charge LED wired on, '
       'LEDs off after 5 min = code 0), read back what was set, out-of-range -> code 0, persist across a reboot (eeconfig_user, deep_sleep bits '

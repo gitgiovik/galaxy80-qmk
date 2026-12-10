@@ -40,6 +40,17 @@
 #    ifndef G80_WRITE_GATE_MS
 #        define G80_WRITE_GATE_MS 250u
 #    endif
+/* E3 (v1.1.0): while fewer than G80_CONS_LOG_NEED bytes of the wear-leveling write log are free,
+ * the next deferred save, Apply flush or VIA write may consolidate the log (the main loop stops
+ * for ~1-2 s). The gate then wants G80_CONS_GATE_MS of matrix quiet instead of G80_WRITE_GATE_MS,
+ * so the pause does not fall into a typing burst. 320 B = the largest single write (an Apply of
+ * the whole per-key table: 186 B in runs of up to 5 B, 8 B of log each, ~300 B). */
+#    ifndef G80_CONS_GATE_MS
+#        define G80_CONS_GATE_MS 2000u
+#    endif
+#    ifndef G80_CONS_LOG_NEED
+#        define G80_CONS_LOG_NEED 320u
+#    endif
 #    ifndef G80_GATE_HELD_MS
 #        define G80_GATE_HELD_MS 600000u
 #    endif
@@ -99,11 +110,13 @@ typedef union {
         uint32_t batt_cap : 2;      // bits 8..9: brightness cap on battery: 0 none, 1 / 2 / 3 = 75 / 50 / 25 %
         uint32_t led_off : 3;       // bits 10..12: LEDs off after (wired and wireless): 0 = 5 min, 1 never, 2 / 3 / 4 = 1 / 10 / 30 min
         uint32_t deep_sleep : 3;    // bits 13..15: wireless deep sleep after: 0 never, 1..4 = 5 / 10 / 30 / 60 min
-        uint32_t reserved : 16;
+        // rst_count / rst_cause are updated through .raw in g80_features_init(): keep bits 16..27
+        uint32_t rst_count : 8;     // bits 16..23: abnormal resets (watchdog, fault, LVD, wipe), saturating at 255
+        uint32_t rst_cause : 4;     // bits 24..27: cause of the last one (enum g80_rst_cause, g80_diag.h)
+        uint32_t reserved : 4;
     };
 } g80_user_config_t;
 _Static_assert(sizeof(g80_user_config_t) == 4, "g80_user_config_t must stay 32 bits (eeconfig_user)");
-
 #    define G80_SNAP_MODES 5
 #    define G80_LED_OFF_OPTS 5
 #    define G80_DEEP_SLEEP_OPTS 5

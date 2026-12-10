@@ -49,6 +49,8 @@ stored about 1 second after the last change.
 | | Eager Debounce | press accepted at once, release debounced |
 | | Wireless NKRO | more than 6 keys over the radio (on by default) |
 | | Firmware Version | read only |
+| | Ultimo reset | read only: why the keyboard last restarted (Power-on, Watchdog, Crash, Low voltage, Factory reset, Settings wiped...); see "Diagnostica" in [stability.md](stability.md) |
+| | Save pending | read only: Yes while a settings, key-colour or keymap write is still on its way to the flash; "FLASH WRITE FAILED" when the flash writes failed and stopped until the next restart (changes are RAM only: replug and restore, see [stability.md](stability.md)) |
 | Power | Lights Off After | Never, 1, 5 (default), 10, 30 minutes without a key or VIA change, wired and wireless; any key lights them again ([battery-sleep.md](battery-sleep.md)) |
 | | Deep Sleep After (wireless, experimental) | Never (default), 5, 10, 30, 60 minutes from the last key. **Experimental** ([battery-sleep.md](battery-sleep.md)) |
 | | Low Battery Warning | Fn blinks continuously, or 5 times every 30 s |
@@ -66,6 +68,14 @@ stored about 1 second after the last change.
 | | **Apply Key Colors** | store the painted colours |
 | | **Discard Changes** | back to the stored colours |
 | | Unsaved Key Colors | read only: Yes while there is unapplied paint |
+
+### Value ids 35-37 (v1.1.0)
+
+| Id | Use |
+|---|---|
+| 35 | read-only reset record (40 bytes in two pages: value byte 0 = page 0 gives record bytes 0..28, page 1 bytes 29..39 followed by the 4 bytes of the persistent counter). Its first byte is the cause shown by "Ultimo reset" |
+| 36 | read-only, 1 while a save is pending, 2 while the flash writes are latched off after a failure (nothing persists until the next boot); the backup tool waits for 0 after each write and before a dump |
+| 37 | **not listed in the VIA menu.** Raw per-key table (186 bytes): get `[0x08, 0, 37, offset, length]` answers the bytes from the 6th byte of the packet, set `[0x07, 0, 37, offset, length, bytes...]` writes RAM only and leaves the table unsaved until Apply (id 24). Length at most 26, `offset + length <= 186`, otherwise the packet is answered 0xFF. Used by [backup.md](backup.md) |
 
 ## Painting keys, with Apply and Discard
 

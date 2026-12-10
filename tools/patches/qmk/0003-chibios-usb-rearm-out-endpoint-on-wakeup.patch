@@ -1,0 +1,17 @@
+diff --git a/tmk_core/protocol/chibios/usb_driver.c b/tmk_core/protocol/chibios/usb_driver.c
+index 15904155..3d4ca883 100644
+--- a/tmk_core/protocol/chibios/usb_driver.c
++++ b/tmk_core/protocol/chibios/usb_driver.c
+@@ -163,6 +163,12 @@ void usb_endpoint_in_wakeup_cb(usb_endpoint_in_t *endpoint) {
+ 
+ void usb_endpoint_out_wakeup_cb(usb_endpoint_out_t *endpoint) {
+     bqResumeX(&endpoint->ibqueue);
++    /* Galaxy80 patch 0003: restart OUT reception. The suspend callback emptied the queue and the
++     * driver cleared `receiving`, so no RX-complete or buffer-release notification is left to do it:
++     * an endpoint that was NAKed at suspend time (queue full, or disarmed by the LLD) stayed mute
++     * until the next SET_CONFIGURATION. usb_start_receive() does nothing unless the driver is
++     * ACTIVE, and re-arms with a buffer of the (reset) queue, not the stale one of before. */
++    usb_start_receive(endpoint);
+ }
+ 
+ void usb_endpoint_in_configure_cb(usb_endpoint_in_t *endpoint) {

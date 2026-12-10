@@ -16,6 +16,7 @@
 
 #ifdef G80_FEATURES
 
+#    include "g80_fn.h"
 #    include "g80_perkey.h"
 #    include "g80_radio.h"
 #    include "g80_settings.h"
@@ -183,7 +184,7 @@ void g80_battery_task(void) {
     const uint32_t touch = now - g80_bat.touch_t;
     const uint32_t idle  = act < touch ? act : touch;
     const uint8_t  mins  = g80_opt_led_off_min();
-    const bool     dark  = mins && !g80_pk_editing && idle >= (uint32_t)mins * 60000u;
+    const bool     dark  = mins && !g80_pk_editing && !g80_frst_running && idle >= (uint32_t)mins * 60000u;
     if (dark != g80_bat.idle_dark || (dark && !rgb_matrix_get_suspend_state())) {
         g80_bat.idle_dark = dark; /* (a USB wake-up may have lit them again: dark is applied again) */
         rgb_matrix_set_suspend_state(dark);

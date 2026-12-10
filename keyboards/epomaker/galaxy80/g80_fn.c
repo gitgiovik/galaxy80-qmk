@@ -13,6 +13,7 @@
 //   inside the key event. Also the Chordal Hold hand map for home-row mods.
 
 #include "g80_fn.h"
+#include "g80_diag.h"
 
 #ifdef G80_FEATURES
 
@@ -26,6 +27,7 @@
 #    include "eeconfig.h"
 #    include "keycode_config.h"
 #    include "timer.h"
+#    include "matrix.h"
 
 #    ifdef DYNAMIC_KEYMAP_ENABLE
 #        define G80_KEYMAP_LAYERS DYNAMIC_KEYMAP_LAYER_COUNT
@@ -160,17 +162,25 @@ static void g80_limit_flash(void) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* Factory reset (stock D2: Fn+Backspace held 3 s)                            */
+/* Factory reset (stock D2: Fn+Backspace held 3 s; EE_CLR the same way)       */
 /* ------------------------------------------------------------------------- */
+/* The keys must still be physically down (debounced matrix) through the whole 3 s hold AND the 7
+ * white flashes: the key that started it and, if it was down then, Fn (r5c11). A release at any
+ * point cancels with red flashes, so a key event that only looks held (a lost release, a stuck
+ * report) can never wipe the settings (B2). */
+#    define G80_FN_ROW 5
+#    define G80_FN_COL 11
 static bool     g80_frst_held;
 bool            g80_frst_running;
+static bool     g80_frst_fn; /* Fn was down when the key was pressed */
+static keypos_t g80_frst_key;
 static uint32_t g80_frst_t0;
 static void     g80_frst_start(void);
 
 void g80_frst_task(void) {
     if (g80_frst_running) {
-        if (g80_save_inhibited()) {
-            /* 5B 22 arrived during the white flashes (I-F5): refuse now, before any write */
+        if (g80_save_inhibited() || !matrix_is_on(g80_frst_key.row, g80_frst_key.col) || (g80_frst_fn && !matrix_is_on(G80_FN_ROW, G80_FN_COL))) {
+            /* released during the white flashes, or 5B 22 arrived (I-F5): refused, before any write */
             g80_frst_running = false;
             g80_flash(G80_FL_KEYS, 0, 255, 0, 0, 5, 240);
             return;
@@ -179,6 +189,7 @@ void g80_frst_task(void) {
             /* same as QK_CLEAR_EEPROM: invalidate, then everything is re-initialised on boot.
              * VIA image: wear-leveling area 0xF6C0..0xFFBF only. Default image: RAM only. */
             eeconfig_disable();
+            g80_diag_request(G80_RST_FRST); /* the reboot shows as a factory reset (VIA id 35) */
             soft_reset_keyboard(); /* -> mcu_reset(): LEDs off, WDT stop, SYSRESETREQ */
         }
         return;
@@ -189,7 +200,7 @@ void g80_frst_task(void) {
     }
 }
 
-/* Fn+Backspace after 3 s, and QK_CLEAR_EEPROM (EE_CLR) from VIA at once. */
+/* Fn+Backspace or QK_CLEAR_EEPROM (EE_CLR) held 3 s. */
 static void g80_frst_start(void) {
     if (g80_save_inhibited()) {
         /* critical battery (I-F5): the reset rewrites the whole EEPROM band, refused */
@@ -199,6 +210,8 @@ static void g80_frst_start(void) {
     g80_frst_running = true;
     g80_pk_editing   = false; /* the flashes must be visible; nothing is saved any more */
     g80_pk_snap      = G80_SNAP_IDLE;
+    /* lights-off timeout or host-lost dark: lifted for the flashes (both hold off while running) */
+    rgb_matrix_set_suspend_state(false);
     g80_flash(G80_FL_KEYS, 0, 255, 255, 255, 13, 120); /* 7 white flashes */
 }
 
@@ -402,9 +415,13 @@ bool g80_features_process_record(uint16_t keycode, keyrecord_t *record) {
     }
 
     switch (keycode) {
-        case QK_CLEAR_EEPROM: /* EE_CLR from VIA: the factory reset (honours the critical-battery refusal) */
-            if (pressed && !g80_frst_running) {
-                g80_frst_start();
+        case QK_CLEAR_EEPROM: /* EE_CLR from VIA: the factory reset, held 3 s like Fn+Backspace */
+        case G80_FRST:
+            g80_frst_held = pressed && !g80_frst_running;
+            if (pressed && !g80_frst_running) { /* a running reset keeps checking the keys that started it */
+                g80_frst_t0  = timer_read32();
+                g80_frst_key = record->event.key;
+                g80_frst_fn  = matrix_is_on(G80_FN_ROW, G80_FN_COL);
             }
             return false;
         case G80_WLCK:
@@ -412,14 +429,6 @@ bool g80_features_process_record(uint16_t keycode, keyrecord_t *record) {
                 g80_config.win_lock = !g80_config.win_lock;
                 g80_apply_win_lock();
                 g80_config_save();
-            }
-            return false;
-        case G80_FRST:
-            if (pressed) {
-                g80_frst_held = true;
-                g80_frst_t0   = timer_read32();
-            } else {
-                g80_frst_held = false;
             }
             return false;
         case G80_COLOR:

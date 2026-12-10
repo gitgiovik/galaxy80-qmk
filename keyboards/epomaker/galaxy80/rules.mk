@@ -3,6 +3,8 @@
 
 # Stock-equivalent matrix scan (columns driven high one at a time, rows read active-high)
 SRC += matrix.c
+# Reset-cause record (.ram0, survives warm resets; fault path and early hook in galaxy80.c)
+SRC += g80_diag.c
 
 # Safety: images without VIA perform NO runtime flash writes at all.
 # The VIA keymap overrides this with EEPROM_DRIVER = vendor (wear-leveling, bounded

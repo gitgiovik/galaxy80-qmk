@@ -1,0 +1,104 @@
+diff --git a/lib/chibios-contrib/os/hal/ports/SN32/LLD/SN32F2xx/USB/hal_usb_lld.c b/lib/chibios-contrib/os/hal/ports/SN32/LLD/SN32F2xx/USB/hal_usb_lld.c
+index 325de22..9721ccf 100644
+--- a/lib/chibios-contrib/os/hal/ports/SN32/LLD/SN32F2xx/USB/hal_usb_lld.c
++++ b/lib/chibios-contrib/os/hal/ports/SN32/LLD/SN32F2xx/USB/hal_usb_lld.c
+@@ -87,6 +87,9 @@ static const USBEndpointConfig ep0config = {
+ /* Driver local variables and types.                                         */
+ /*===========================================================================*/
+ uint32_t msk_EP_NAK, msk_EP_ACK;
++/* Galaxy80 patch 0002: set by the ISR (bit ep) when EPn completes a transaction; read and cleared by
++ * the keyboard's IN-endpoint watchdog (keyboards/epomaker/galaxy80/galaxy80.c). */
++volatile uint8_t sn32_usb_ep_ack;
+ /*===========================================================================*/
+ /* Driver local functions.                                                   */
+ /*===========================================================================*/
+@@ -235,11 +238,27 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
+             /* BusReset */
+             SN32_USB->CFG |= (mskESD_EN|mskPHY_EN);
+             SN32_USB->INSTSC = (mskBUS_RESET);
++            /* Galaxy80 patch 0002: a SUSPEND flag pending in the same snapshot is stale (the reset is
++             * the newer bus state): usb_lld_reset() (via _usb_reset) clears every INSTS flag, so it is
++             * not served afterwards. EP1..n are disarmed there too. */
+             _usb_reset(usbp);
+         }
+         else if (iwIntFlag & mskBUS_SUSPEND) {
+             /* Suspend */
+             SN32_USB->CFG &= ~(mskESD_EN|mskPHY_EN);
++            /* Galaxy80 patch 0002: disarm the IN endpoints of EP1..n (NAK, enable bit kept).
++             * _usb_suspend() clears `transmitting` and QMK drops its queued reports, so an IN packet
++             * left armed here would be sent after the resume out of order (e.g. a key press whose
++             * release was dropped). OUT endpoints (CFG direction bit set) are left as they are: the
++             * WAKEUP path never re-arms them (QMK restarts OUT reception only on SET_CONFIGURATION,
++             * RX complete and buffer release), so a NAKed OUT endpoint would mute raw HID (VIA) until
++             * the next bus reset. */
++            for (usbep_t ep = 1; ep <= USB_MAX_ENDPOINTS; ep++) {
++                if (SN32_USB->CFG & mskEPn_DIR(ep)) {
++                    continue;
++                }
++                SN32_USB->EPCTL[ep] &= mskEPn_ENDP_EN;
++            }
+             _usb_suspend(usbp);
+             SN32_USB->INSTSC = (mskBUS_SUSPEND);
+         }
+@@ -247,6 +266,10 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
+             /* Resume */
+             SN32_USB->CFG |= (mskESD_EN|mskPHY_EN);
+             SN32_USB->INSTSC = (mskBUS_RESUME);
++            /* Galaxy80 patch 0002: leave the SUSPENDED state here too (was only on BUS_WAKEUP): a resume
++             * seen only as BUS_RESUME left the driver "suspended" with the bus running.
++             * _usb_wakeup() does nothing unless the state is USB_SUSPENDED. */
++            _usb_wakeup(usbp);
+         }
+         else if(iwIntFlag & mskBUS_WAKEUP) {
+             /* Wakeup */
+@@ -317,6 +340,9 @@ static void usb_lld_serve_interrupt(USBDriver *usbp) {
+     /* Device Status Interrupt (EPnACK)            */
+     /////////////////////////////////////////////////
+     if (iwIntFlag & msk_EP_ACK) {
++        /* Galaxy80 patch 0002: endpoints that completed a transaction since the keyboard code last
++         * looked (bit ep); its IN-endpoint watchdog tells a stuck transfer from a busy one. */
++        sn32_usb_ep_ack |= (uint8_t)((iwIntFlag & msk_EP_ACK) >> 7);
+         // Determine the interrupting endpoint, direction, and clear the interrupt flag
+         for(usbep_t ep = 1; ep <= USB_MAX_ENDPOINTS; ep++) {
+             if (iwIntFlag & mskEPn_ACK(ep)){
+@@ -535,6 +561,13 @@ void usb_lld_reset(USBDriver *usbp) {
+     /* Resets the packet memory allocator.*/
+     usb_pm_reset(usbp);
+ 
++    /* Galaxy80 patch 0002: bus reset or driver (re)start: EP1..n disabled and disarmed, so no packet
++     * armed before it can be sent after the next SET_CONFIGURATION (usb_lld_init_endpoint() only ORs
++     * the enable bit back in). The HAL has already cleared `transmitting`. */
++    for (usbep_t ep = 1; ep <= USB_MAX_ENDPOINTS; ep++) {
++        SN32_USB->EPCTL[ep] = 0;
++    }
++
+     /* EP0 initialization.*/
+     usbp->epc[0] = &ep0config;
+     usb_lld_init_endpoint(usbp, 0);
+@@ -804,8 +837,11 @@ void usb_lld_stall_in(USBDriver *usbp, usbep_t ep) {
+ void usb_lld_clear_out(USBDriver *usbp, usbep_t ep) {
+     (void)usbp;
+     /* Makes sure to not put to NAK an endpoint that is already
+-       transferring.*/
+-    if (!(SN32_USB->EPCTL[ep] & mskEPn_ENDP_STATE_NAK))
++       transferring.
++       Galaxy80 patch 0002: the old test (!(EPCTL & mskEPn_ENDP_STATE_NAK)) was always true, the NAK
++       state being 0: only a STALLED endpoint goes back to NAK now. The data toggle is not reset
++       (EPTOGGLE write semantics not confirmed from the datasheet). */
++    if ((SN32_USB->EPCTL[ep] & mskEPn_ENDP_STATE) == mskEPn_ENDP_STATE_STALL)
+         EPCTL_SET_STAT_NAK(ep);
+ }
+ 
+@@ -820,8 +856,10 @@ void usb_lld_clear_out(USBDriver *usbp, usbep_t ep) {
+ void usb_lld_clear_in(USBDriver *usbp, usbep_t ep) {
+     (void)usbp;
+     /* Makes sure to not put to NAK an endpoint that is already
+-       transferring.*/
+-    if (!(SN32_USB->EPCTL[ep] & mskEPn_ENDP_STATE_NAK))
++       transferring.
++       Galaxy80 patch 0002: as usb_lld_clear_out(). The old test dropped an armed IN packet on every
++       CLEAR_FEATURE(ENDPOINT_HALT) and left `transmitting` set for good (endpoint mute). */
++    if ((SN32_USB->EPCTL[ep] & mskEPn_ENDP_STATE) == mskEPn_ENDP_STATE_STALL)
+         EPCTL_SET_STAT_NAK(ep);
+ }
+ 

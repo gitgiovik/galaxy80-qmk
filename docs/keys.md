@@ -11,7 +11,7 @@ layer 1 on while held. Layer 2 of the VIA image is empty (transparent) and free 
 | Esc | ROM bootloader | only while Right Shift is held (Fn + RShift + Esc) |
 | F1 .. F12 | My Computer, Browser home, Calculator, Mail, Media select, Stop, Previous, Play/Pause, Next, Mute, Volume -, Volume + | stock media keys |
 | Pause | game mode on/off | Win lock + Alt+Tab block + Alt+F4 block + Snap Tap, all at once |
-| Backspace (hold 3 s) | factory reset | 7 white flashes, then the keyboard restarts with the defaults. Refused (3 red flashes) when the battery is critical |
+| Backspace (hold 3 s) | factory reset | 7 white flashes, then the keyboard restarts with the defaults. Keep Fn+Backspace held until the restart: letting go during the flashes cancels (red flashes). Refused (3 red flashes) when the battery is critical |
 | Ins | all LEDs off/on | |
 | Tab | block Left Alt+Tab on/off | key flashes green (on) or red (off) 3 times |
 | Caps Lock | block Left Alt+F4 on/off | same flashes |
@@ -101,8 +101,9 @@ QMK keycodes can be typed on VIA's *Any* key. These are handled specially:
 * `PDF(n)` (persistent default layer): the default layer changes on the release and is saved with the settings. A layer
   the keymap does not have (`PDF(3)` and up in the `via` image) is ignored.
 * `OS_TOGG`, `OS_ON`, `OS_OFF` (one-shot keys on/off): the change is made at once and saved with the settings.
-* `EE_CLR` is the factory reset **on a single press**, with no hold and no confirmation: a key with `EE_CLR` wipes the
-  keymap, macros, per-key colours and settings the moment it is pressed (refused only on a critical battery).
+* `EE_CLR` is the factory reset, **held** like Fn+Backspace: 3 s, then 7 white flashes with the key still down (letting
+  go cancels with red flashes); then the keymap, macros, per-key colours and settings are wiped. Refused on a critical
+  battery. (Before v1.1.0 a single press was enough.)
 * Caps Word (`CW_TOGG`), Repeat Key, Mouse Keys and `MT()`/`LT()` tap-hold keys work. For the tap-hold keys, Chordal Hold
   (a hold counts only together with a key of the other hand) and Flow Tap (a tap-hold key typed within 150 ms of the
   previous key is a tap) are on (`via` image), tapping term 200 ms.

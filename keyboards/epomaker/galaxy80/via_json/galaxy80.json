@@ -254,12 +254,90 @@
                 [
                   "1.0.0",
                   100
+                ],
+                [
+                  "1.1.0",
+                  110
                 ]
               ],
               "content": [
                 "id_g80_fw_version",
                 0,
                 33
+              ]
+            },
+            {
+              "label": "Ultimo reset (read only)",
+              "type": "dropdown",
+              "options": [
+                [
+                  "Unknown",
+                  0
+                ],
+                [
+                  "Power-on",
+                  1
+                ],
+                [
+                  "Reset pin",
+                  2
+                ],
+                [
+                  "Watchdog",
+                  3
+                ],
+                [
+                  "Software reboot",
+                  4
+                ],
+                [
+                  "Crash (fault)",
+                  5
+                ],
+                [
+                  "Bootloader",
+                  6
+                ],
+                [
+                  "Low voltage",
+                  7
+                ],
+                [
+                  "Factory reset",
+                  8
+                ],
+                [
+                  "Settings wiped",
+                  9
+                ]
+              ],
+              "content": [
+                "id_g80_diag",
+                0,
+                35
+              ]
+            },
+            {
+              "label": "Save pending (read only)",
+              "type": "dropdown",
+              "options": [
+                [
+                  "No",
+                  0
+                ],
+                [
+                  "Yes, wait",
+                  1
+                ],
+                [
+                  "FLASH WRITE FAILED: replug, restore",
+                  2
+                ]
+              ],
+              "content": [
+                "id_g80_save_pending",
+                0,
+                36
               ]
             }
           ]

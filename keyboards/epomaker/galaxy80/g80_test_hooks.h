@@ -9,9 +9,10 @@
 //    out-of-line functions):
 //      early_hardware_init_pre, board_init, keyboard_post_init_kb, housekeeping_task_kb,
 //      process_record_kb, post_process_record_kb, suspend_power_down_kb, via_command_kb,
-//      via_custom_value_command_kb, via_init_kb, matrix_scan_custom, mcu_reset, chSysHalt,
+//      via_custom_value_command_kb, matrix_scan_custom, mcu_reset, chSysHalt,
 //      g80_lpm_sleep (local, noinline: the deep-sleep sequence, its WFI is recognised by name),
-//      bootmagic_reset_eeprom, eeconfig_update_kb, g80_wdt_kick, g80_pk_rgb.
+//      bootmagic_reset_eeprom, eeconfig_update_kb, g80_wdt_kick, g80_pk_rgb,
+//      g80_macro_send (g80_macro.c, noinline: a watchdog feed site of the static audit).
 //    The option getters g80_opt_* (g80_battery.c, noinline) are patched by the battery suites.
 //    The VIA image additionally relies on the QMK entry points raw_hid_receive and
 //    via_eeprom_is_valid.
@@ -27,8 +28,12 @@
 //      g80_lpm_countdown, g80_lpm_stats (g80_lpm.h, deep-sleep tests)
 //      g80_save_keymap, g80_save_rgb (g80_settings.h)   g80_frst_running (g80_fn.c: factory reset)
 //      g80_save_deflayer (g80_settings.h)
+//      g80_diag (g80_diag_t, g80_diag.h: reset record in .ram0, all images)
 //    Called by the emulator: g80_pk_store (g80_perkey.c: the per-key flash-write site, Apply and
-//    factory reset), g80_wl_log_free (g80_wear_leveling.c).
+//    factory reset), g80_wl_log_free (g80_wear_leveling.c), g80_wl_mode_set (g80_settings.c: a
+//    settings change that marks the deferred save, suite_eeprom_b2.py).
+//    Read by the emulator: wear_leveling_degraded (QMK patch 0001, set by the W4 latch of
+//    g80_wear_leveling.c), g80_wl_blank (g80_wear_leveling.c).
 //
 // 3. Symbols read as local (static) symbols of the ELF: the name must survive and the object must
 //    not be optimised away, so keep them referenced (and, for functions, noinline):

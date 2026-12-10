@@ -48,6 +48,10 @@ void galaxy80_fault_to_isp(void) __attribute__((noreturn));
 #    define G80_FEATURES 1
 #    include "g80_rgb.h"
 
+/* SYS0_LVDCTRL: LVDEN | LVDRSTEN | LVDRSTLVL = 2 (reset at 2.40 V), the stock value; written once
+ * in board_init(). */
+#    define G80_LVDCTRL_VALUE 0xC002u
+
 /* Side-bar modes: "follow the keys" is 0 = the default, then the gradient (the 5 bar entries of
  * the per-key table), the stock modes and the status bar. Order = VIA dropdown. */
 enum g80_bar_mode {

@@ -4,12 +4,14 @@
 // Persistent settings and the slow hardware inputs.
 //   - g80_config (eeconfig_kb), g80_ucfg (eeconfig_user) and their deferred save: a change only
 //     marks the settings dirty, the write happens from housekeeping behind the write gate.
-//   - EEPROM layout check (via_init_kb) and factory-reset defaults (eeconfig_init_kb).
+//   - boot check of the stored settings before USB (g80_boot_check: magic repair, EEPROM layout
+//     check, re-initialisation) and factory-reset defaults (eeconfig_init_kb).
 //   - Win/Mac switch P0.2, wireless slider P0.7 and charger pins P3.4 / P3.5, each debounced with
 //     the stock timing (2 ms poll, 20 stable samples).
 //   - g80_features_init() / g80_features_task(), called from galaxy80.c.
 
 #include "g80_settings.h"
+#include "g80_diag.h"
 
 #ifdef G80_FEATURES
 
@@ -29,6 +31,8 @@
 #    ifdef VIA_ENABLE
 #        include "via.h"
 #        include "g80_via.h"
+#        include "wear_leveling.h"
+#        include "nvm_eeconfig.h"
 #    endif
 
 #    define G80_SLOW_PERIOD_MS 2     /* stock: slow pins polled every 2 ms */
@@ -106,7 +110,13 @@ bool g80_save_gate_open(void) {
         return false;
     }
     const uint32_t quiet = last_matrix_activity_elapsed();
-    if (quiet < G80_WRITE_GATE_MS) {
+    uint32_t       gate  = G80_WRITE_GATE_MS;
+#    ifdef VIA_ENABLE
+    if (g80_wl_log_free() < G80_CONS_LOG_NEED) {
+        gate = G80_CONS_GATE_MS; /* E3: this write may consolidate (main loop blocked ~1-2 s) */
+    }
+#    endif
+    if (quiet < gate) {
         return false;
     }
     if (quiet < G80_GATE_HELD_MS) {
@@ -196,23 +206,70 @@ void eeconfig_init_kb(void) {
 }
 
 #    ifdef VIA_ENABLE
-/* VIA EEPROM layout check, before QMK validates its own magic. QMK's VIA magic only encodes the
- * build date, so an image with another EEPROM layout would read the old keymaps and colours at
- * the wrong addresses. Another layout byte -> VIA magic invalidated (via_init() then resets
- * keymaps, macros and layout options), the RGB settings reset (an older layout numbered the
- * effects differently, its stored effect id would select the wrong effect) and the per-key
- * defaults stored. Runs at boot, before the watchdog is started. */
-void via_init_kb(void) {
+/* Boot check of the stored settings (B2), from keyboard_pre_init_kb(): after eeprom_driver_init()
+ * and BEFORE protocol_pre_init() connects USB (quantum/main.c: keyboard_setup(), then
+ * protocol_pre_init(); keyboard.c: keyboard_setup() = eeprom_driver_init(), matrix_setup(),
+ * keyboard_pre_init_quantum()). Three markers: the eeconfig magic (0..1), the VIA magic (37..39,
+ * from the fixed G80_BUILD_DATE) and the layout byte G80_EE_LAYOUT (41).
+ *   - all good: nothing (the normal boot, no flash access);
+ *   - one magic bad, the other magic and the layout byte good: only that magic is rewritten. A torn
+ *     log entry or a bit error in a magic must not reset every setting;
+ *   - eeconfig good, layout byte of another layout: the VIA data are re-initialised (what
+ *     via_init_kb() + via_init() did before v1.1.0), eeconfig kept. QMK's VIA magic only encodes the
+ *     (fixed) build date, so an image with another EEPROM layout would read the old keymaps and
+ *     colours at the wrong addresses; an older layout also numbered the RGB effects differently;
+ *   - anything else (factory reset, blank or unreadable band): the full eeconfig_init().
+ * All of it here, so the flash work of a re-initialisation (~110 erases + ~1400 programs) is over
+ * before the host starts enumerating (H2), and via_init() / quantum_init() later find everything
+ * valid and write nothing. The reason goes to the reset record (g80_diag.wipe_reason, VIA id 35).
+ * The watchdog is not running yet (started in keyboard_post_init_kb): every loop here is bounded. */
+static void g80_boot_check(void) {
     uint8_t ver = 0;
     via_read_custom_config(&ver, 0, 1);
-    if (ver != G80_EE_LAYOUT) {
-        via_eeprom_set_valid(false);
+    const bool lay = ver == G80_EE_LAYOUT;
+    const bool ee  = nvm_eeconfig_is_enabled(); /* the magic alone (eeconfig_is_enabled() also wants the VIA magic) */
+    const bool via = via_eeprom_is_valid();
+    uint8_t    why;
+    if (ee && via && lay) {
+        return;
+    }
+    if (lay && via) {
+        /* the magic alone was bad: the default layer next to it must at least select a layer the keymap
+         * has (a garbage value would leave every key dead); the other fields are QMK's / g80's to check */
+        const layer_state_t dl = eeconfig_read_default_layer();
+        if (!dl || dl >> DYNAMIC_KEYMAP_LAYER_COUNT) {
+            eeconfig_update_default_layer(1);
+        }
+        eeconfig_enable();
+        why = G80_WIPE_EE_REPAIRED;
+    } else if (lay && ee) {
+        via_eeprom_set_valid(true);
+        why = G80_WIPE_VIA_REPAIRED;
+    } else if (ee) {
+        /* another layout byte: the VIA blocks first, then the RGB / user / per-key defaults, the layout
+         * byte last (g80_pk_store): a cut anywhere leaves the old layout byte and repeats all of it, never
+         * a valid VIA magic over keymaps of the old layout */
+        eeconfig_init_via();
         eeconfig_update_rgb_matrix_default();
         eeconfig_update_user(0);
         g80_pk_defaults();
         g80_pk_store();
+        why = G80_WIPE_LAYOUT;
+    } else {
+        eeconfig_init(); /* eeconfig_init_via(), eeconfig_init_kb(): per-key defaults + layout byte */
+        why = g80_diag.live.cause == G80_RST_FRST ? G80_WIPE_FRST : g80_wl_blank ? G80_WIPE_BLANK : G80_WIPE_MAGIC;
     }
+    if (wear_leveling_degraded) {
+        why = G80_WIPE_WL_FAIL; /* nothing of it reached the flash: RAM only for this session */
+    }
+    g80_diag.wipe_reason = why;
 }
+
+void keyboard_pre_init_kb(void) {
+    g80_boot_check();
+    keyboard_pre_init_user();
+}
+
 #    endif
 
 /* The Win/Mac switch owns the Alt/GUI swap bits: an AG_* magic key lasts only until the next boot
@@ -245,6 +302,24 @@ void g80_features_init(void) {
     }
     if (g80_ucfg.deep_sleep >= G80_DEEP_SLEEP_OPTS) {
         g80_ucfg.deep_sleep = 0;
+    }
+    /* Persistent abnormal-reset counter (reserved bits of eeconfig_user, no layout change): RAM
+     * here, written later by the deferred save behind the write gate, never at boot. */
+    {
+        uint32_t c = g80_diag.live.cause;
+#    ifdef VIA_ENABLE
+        if (g80_diag.wipe_reason == G80_WIPE_MAGIC || g80_diag.wipe_reason == G80_WIPE_WL_FAIL) {
+            c = G80_RST_WIPE; /* a re-initialisation of a band that held data (not a factory reset, not blank) */
+        }
+#    endif
+        if ((1u << c) & ((1u << G80_RST_WDT) | (1u << G80_RST_FAULT) | (1u << G80_RST_LVD) | (1u << G80_RST_WIPE))) {
+            uint32_t r = g80_ucfg.raw; /* rst_count bits 16..23 (saturating), rst_cause bits 24..27 */
+            if ((r & 0x00FF0000u) != 0x00FF0000u) {
+                r += 0x00010000u;
+            }
+            g80_ucfg.raw = (r & ~0x0F000000u) | (c << 24);
+            g80_config_save();
+        }
     }
     if (g80_config.bar_mode >= G80_BAR_MODES) {
         g80_config.bar_mode = G80_BAR_FOLLOW;

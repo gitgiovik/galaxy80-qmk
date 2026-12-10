@@ -789,7 +789,9 @@ if want(7):
 
     def trigger_run(cut_at=None):
         m = mkm(pre_img, stall=False)
-        boot_to_loop(m, 100)
+        # B2 (E3): a write that consolidates waits for 2 s of matrix quiet, counted from boot when no key
+        # was touched: start the trigger once that is over
+        boot_to_loop(m, 2100)
         n0 = len(m.flash_ops)
         if cut_at is not None:
             m.power_cut_at = n0 + cut_at

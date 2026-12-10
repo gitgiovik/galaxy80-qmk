@@ -76,9 +76,79 @@ is connected. Deep sleep with a pending save is still allowed in that case (the 
 
 ## Factory reset
 
-Fn+Backspace held for 3 s (or `EE_CLR` from VIA) shows 7 white flashes, then invalidates the stored data and restarts. On the
-next boot everything is re-created with the defaults. It is refused on a critical battery, also if the report arrives during
-the flashes.
+Fn+Backspace held for 3 s (or a key with `EE_CLR` from VIA, held the same way) shows 7 white flashes, then invalidates the
+stored data and restarts. The keys must stay physically down through the hold **and** the flashes (about 4.6 s in all;
+the key that started it and, if it was down then, Fn): letting go at any point cancels with red flashes and nothing is
+written, so a key that only looks held to the PC (a lost release) can never wipe the settings. The flashes are shown also
+when the LEDs were dark (lights-off timeout, PC gone). On the next boot everything is re-created with the defaults, all of
+it before USB connects (see below). It is refused on a critical battery, also if the report arrives during the flashes.
+
+## Boot check of the stored data (v1.1.0)
+
+Right after the EEPROM driver has read the band and **before USB connects**, `g80_boot_check()` (g80_settings.c) looks at
+three markers: the QMK settings magic (bytes 0..1), the VIA magic (37..39) and the layout byte (41).
+
+* All good: nothing is written (the normal boot).
+* One magic bad while the other magic and the layout byte are good: only that magic is rewritten (a damaged log entry or
+  a bit error must not reset every setting).
+* QMK settings good, another layout byte: the VIA data are re-created (keymaps, macros, colours), the QMK settings kept.
+* Anything else (factory reset, a blank band after flashing, a band that could not be read): the full re-initialisation.
+
+All the flash work of a re-initialisation (about 110 erases and 1400 writes) is therefore over before the PC starts to
+enumerate the keyboard; before v1.1.0 it ran with USB already connected and could make the enumeration fail. The reason is
+kept in the reset record (VIA id 35, byte 18: 1 settings magic repaired, 2 VIA magic repaired, 3 factory reset, 4 data
+lost, 5 other layout, 6 flash failure, 7 blank band); a "data lost" or "flash failure" re-initialisation also counts in
+the persistent reset counter (cause 9 = wipe).
+
+If the flash itself fails (a write that does not read back, a consolidation that cannot finish), the keyboard keeps the
+data it read at boot in RAM, stops writing until the next restart (reset record flag 0x01) and the next boot reads what is
+on the flash; it never falls back to the defaults because of it. QMK's own code would have zeroed everything: patch 0001
+in `tools/patches/qmk` changes that ([building.md](building.md)).
+
+That latch is not silent (v1.1.0): while it is set, **side-bar LED 5 blinks red slowly** (1 s on, 1 s off, over the
+magenta "unsaved" blink and the layer colour, also with "Status Indicators" off) and the read-only VIA value 36 "Save
+pending" reads **2** ("flash write failed") instead of 0 / 1. Everything changed in that session lives in RAM only and is
+lost at the next restart, so: unplug and replug the keyboard, then restore the settings from a backup
+([backup.md](backup.md); the backup tool refuses to restore into a latched keyboard and marks a dump taken then
+`"persisted": false`). The latch does not keep the keyboard awake: the deep-sleep / LED-off gate looks at the pending
+saves only (`g80_save_pending()`), and the latch discards them, so a latched keyboard on battery still sleeps.
+
+## Diagnostica
+
+After an unexplained restart, plug the keyboard in again and read **Galaxy80 > Keyboard > Ultimo reset** in VIA, or the
+full record with value id 35 ([via.md](via.md)). It lives in RAM that no restart clears, so it answers until the cable is
+pulled.
+
+| Cause | Meaning |
+|---|---|
+| Power-on | the cable was plugged in (or the PC lost power to the port). Normal after a replug |
+| Reset pin | should never appear on this board |
+| Watchdog | the main loop or the USB suspend loop hung and the hardware watchdog restarted the keyboard |
+| Software reboot | `QK_REBOOT` or an internal restart |
+| Crash (fault) | the firmware hit a CPU fault and restarted itself; the faulting address is in the record (bytes 24..31) |
+| Bootloader | a jump to the ISP |
+| Low voltage | the supply dipped below the detector level: a bad cable, a hub or a port that browns out |
+| Factory reset | Fn+Backspace or `EE_CLR` |
+| Settings wiped | the stored data was found invalid at boot and re-created (byte 18 tells why) |
+
+Record layout (page 0 = bytes 0..28): 0 cause; 1 last USB state (5 = suspended, +0x80 = PHY off); 2..5 counters (USB
+suspends, forced wake-ups, USB restarts, stuck-endpoint recoveries); 6..7 uptime in units of 1.024 s; 8..15 the same for
+the previous boot; 16 raw reset flags; 17 faults in this power session; 18 settings repair reason (1 settings magic
+repaired, 2 VIA magic repaired, 3 factory reset, 4 data lost, 5 other layout, 6 flash failure, 7 blank band); 19 flags
+(0x01 = flash writes stopped); 21 start-up stage; 22..23 boots since the record was created; 24..27 address of the
+last fault; 28 its caller. Page 1 adds bytes 32..39 (record check words) and the persistent counter of abnormal restarts
+(bits 16..23 of the settings word) with the cause of the last one (bits 24..27); this one survives unplugging.
+
+Reading it: Watchdog or Crash with an uptime of hours and a Settings wiped after replug points at the firmware; Low
+voltage, or Power-on without you having replugged, points at the cable, hub or port. A restart counter that keeps rising
+while nothing visible happens means short stalls: keep the record (copy it with the backup tool) and report it.
+
+**Windows side.** When the keyboard "crashes" and keys stay stuck, open Event Viewer > Windows Logs > System (or
+Applications and Services Logs > Microsoft > Windows > Kernel-PnP > Configuration) and look for the event time: a
+Kernel-PnP "device started / removed" or a USB "device not responding" event for VID 4758 PID 0080 near that time means the PC
+saw the keyboard disconnect (the firmware re-connects itself on a USB hang, [recovery.md](recovery.md)); no event
+at all means the PC thinks the keyboard was fine, so look at the cable and port first. Compare with a different
+cable and a port directly on the motherboard, without a hub.
 
 ## Power cuts and unplugging
 
@@ -114,10 +184,15 @@ of the real flash cells when the power fails during one operation has not been m
 * **When to unplug.** Settings, Fn toggles and lighting are on flash about 1.25 s after the last change: the magenta blink
   of side-bar LED 5 stops when nothing is pending. An Apply is written at once and ends with the green flash; if it has to
   consolidate, the keyboard is busy for up to about 2 s first. Unplugging earlier loses only the changes not yet saved.
+* A save that may consolidate (less than 320 bytes left in the log) waits for 2 s without key changes instead of 250 ms,
+  so the pause of up to about 2 s does not land in the middle of typing (v1.1.0).
 * The state log has room for 14 interruptions inside one consolidation that leave a half-written state word; after that
   the driver falls back to the old erase-and-rewrite (not safe against a cut). Normal cuts do not use that room.
-* A cut inside a single 4-byte log write (a few tens of microseconds) can still damage that entry; this is far rarer than
-  the old window and is not handled beyond what QMK's log check does.
+* A cut inside a single 4-byte log write (a few tens of microseconds) can still damage that entry. Since v1.1.0 such an
+  entry never resets everything (suite_powercut_torn.py): at most the bytes of that one entry come back wrong, and a damaged
+  magic is repaired. One case remains: a damaged entry that lands on the layout byte (41) with another value reads as an
+  EEPROM layout change and re-creates the VIA data (keymaps, macros, colours, the second settings word); the QMK settings
+  stay.
 * Two QMK limits that the consolidation does not change (the old firmware has them too): a cut between the two 4-byte
   lines of one log entry makes the last bytes of that entry read 0 (a settings word or up to 4 colour bytes); and QMK's
   `eeconfig_init()` writes its valid marker before the fields, so a cut during the first boot after a factory reset can

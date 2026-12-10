@@ -20,9 +20,7 @@
 #    include "g80_rgb.h"
 #    include "g80_settings.h"
 
-/* SYS0_LVDCTRL: LVDEN | LVDRSTEN | LVDRSTLVL = 2 (reset at 2.40 V), the stock value. LVD only
- * resets, it never enters ISP: the boot and recovery paths are unchanged. */
-#    define G80_LVDCTRL_VALUE 0xC002u
+/* LVD: armed in board_init() (galaxy80.c, G80_LVDCTRL_VALUE), before the EEPROM init. */
 
 /* Countdown reload values, 100 ms ticks (stock @0x422C). */
 #    define G80_CD_UNLINKED 150u /* 15 s: wireless, not linked; also 5B 33 and 5B 22 */
@@ -264,9 +262,8 @@ static void g80_lpm_try(bool held) {
 
 void g80_lpm_task(void) {
     if (!g80_lpm_ready) {
-        g80_lpm_ready    = true;
-        SN_SYS0->LVDCTRL = G80_LVDCTRL_VALUE; /* once (stock @0x06C4) */
-        g80_lpm_act      = last_matrix_activity_time();
+        g80_lpm_ready = true;
+        g80_lpm_act   = last_matrix_activity_time();
     }
     /* any debounced matrix change (key events, and the keys the on-board editor swallows) */
     const uint32_t act = last_matrix_activity_time();

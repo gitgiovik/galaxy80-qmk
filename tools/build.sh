@@ -79,6 +79,9 @@ done
   for sm in lib/chibios lib/chibios-contrib lib/lufa lib/printf lib/vusb; do
     echo "submodule $sm: $(git -C "$QMK_DIR/$sm" rev-parse HEAD)"
   done
+  for p in "$REPO"/tools/patches/qmk/[0-9][0-9][0-9][0-9]-*.patch; do
+    [ -f "$p" ] && echo "qmk patch: $(basename "$p") $(sha256sum "$p" | cut -d' ' -f1)"
+  done
   echo "toolchain: $(arm-none-eabi-gcc --version | head -1)"
   echo "build_date: $G80_BUILD_DATE"
 } > "$OUT/BUILDINFO.txt"

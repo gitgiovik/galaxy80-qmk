@@ -67,7 +67,7 @@ re-checked as regressions in the checklist.)
 | OS keys | Mission Control, Launchpad, Siri, Task View, File Explorer, Snip, as VIA custom keycodes; Siri and the Windows ones are blocked while the Win lock or game mode is on |
 | Home-row mods | Chordal Hold and Flow Tap for `MT()`/`LT()` keys assigned from VIA ("Any"); inert unless you assign such keys |
 | Key override | Shift+Backspace sends Delete (VIA image) |
-| QMK magic keycodes | `CL_*`, `AG_*`, `GU_*`, `NK_*`, `GE_*`, `BS_*`, `EC_*` and friends take effect at once and are saved with the settings, except `AG_*` (Alt/GUI swap): the Win/Mac switch sets that again at every boot and switch move; `OS_TOGG`/`OS_ON`/`OS_OFF` and `PDF(n)` are saved the same way; `EE_CLR` runs the factory reset on a single press, no hold (refused on a critical battery) |
+| QMK magic keycodes | `CL_*`, `AG_*`, `GU_*`, `NK_*`, `GE_*`, `BS_*`, `EC_*` and friends take effect at once and are saved with the settings, except `AG_*` (Alt/GUI swap): the Win/Mac switch sets that again at every boot and switch move; `OS_TOGG`/`OS_ON`/`OS_OFF` and `PDF(n)` are saved the same way; `EE_CLR` runs the factory reset when held like Fn+Backspace (3 s plus the flashes; refused on a critical battery) |
 | Mouse keys, Repeat Key | assignable from VIA ("Any"); no hardware test is on record for them |
 | Brightness to off | Fn+Down steps 100 / 75 / 50 / 25 % / off, Fn+Up brings the lights back |
 | Other recovery paths | Esc held while plugging in, Fn+RShift+Esc, the fault handlers that end in the bootloader and the watchdog that restarts a hung keyboard (re-checked by H-0 of the checklist) |
@@ -279,7 +279,8 @@ No hardware is needed. You need `bash`, `git`, Python 3.10+, the `qmk` CLI (1.2.
     python tools/check_size.py out/emu
     tools/dev/g80_check.sh OUT_DIR # build all four images and run the whole emulator suite
 
-The build fetches the pinned SonixQMK tree (commit `62973ee48a976c6f7cc6d4f7b198bd48a2fdfe60`). The code
+The build fetches the pinned SonixQMK tree (commit `62973ee48a976c6f7cc6d4f7b198bd48a2fdfe60`) and applies the small
+patches in `tools/patches/qmk/`. The code
 must end below 0xF6C0 and the free RAM must stay at least 512 bytes; the link fails otherwise. See
 [docs/building.md](docs/building.md) and [docs/testing.md](docs/testing.md).
 

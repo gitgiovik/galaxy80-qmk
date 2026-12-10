@@ -13,10 +13,15 @@
 //   2. bootmagic (Esc) and G80_SBOOT (Fn+RShift+Esc) -> bootloader_jump().
 //   3. hardware watchdog (~8.2 s nominal, >= ~1 s worst case, reset mode) fed from the
 //      main loop, the USB suspend loop, every key event and every VIA command.
-//      The suspend loop feeds only while the bus is really idle (no SOF frames), so a
-//      missed USB wake-up can no longer keep a dead keyboard alive forever.
-//   4. HardFault / unhandled IRQ / chSysHalt -> magic + reset -> ROM ISP.
-//      (NMI stays with ChibiOS: the ARMv6-M port uses it for context switching.)
+//      The suspend loop ends a missed USB wake-up itself (SOF frames moving: forced wake-up) and
+//      restarts USB when keys are pressed in it; it stops feeding only if the forced wake-up does
+//      not take, so a dead keyboard is never kept alive forever (USB hang recovery, B3, below).
+//   4. HardFault / unhandled IRQ / chSysHalt -> fault record (g80_diag) + magic + reset -> normal
+//      reboot; the 3rd fault of a power session (count cleared after ~60 s up) or a fault before
+//      keyboard_post_init_kb ended -> ROM ISP. (NMI stays with ChibiOS: the ARMv6-M port uses it
+//      for context switching.)
+//   1b. Esc/P (layer 1) and bootmagic (layer 2) are honoured only after a cold reset: not after a
+//      watchdog or software reset (SYS0_RSTST), so a key held during a crash does not end in the ISP.
 //   5. no code-option/CS access, never writes the 0xFFFC flag.
 //   6. VIA raw HID: the stock updater magic AA 42 89 5A FF 71 62 CC -> ISP, only while the Fn key
 //      is physically held (SEC-1).
@@ -31,6 +36,7 @@
 
 #include "galaxy80.h"
 #include "g80_test_hooks.h"
+#include "g80_diag.h"
 #include <stddef.h>
 #include <string.h>
 #include <hal.h>
@@ -43,7 +49,11 @@
 #    include "g80_settings.h"
 #    include "g80_via.h"
 #    include "g80_lpm.h"
-static void g80_host_task(void);
+#    include "g80_macro.h"
+#    include "usb_main.h"
+#    include "usb_descriptor.h"
+#    include "usb_device_state.h"
+static void g80_usb_task(void);
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -136,7 +146,7 @@ void g80_wdt_resume(void) {
 /* Same magic location/value as platforms/chibios/bootloaders/sn32_dfu.c */
 #define G80_SYMVAL(sym) (uint32_t)(((uint8_t *)&(sym)) - ((uint8_t *)0))
 extern uint32_t __ram0_end__;
-#define G80_BOOT_MAGIC 0xDEADBEEF /* plain number: pasted into assembly in galaxy80_fault_to_isp() */
+#define G80_BOOT_MAGIC 0xDEADBEEF /* also tested in g80_diag_boot() */
 #define G80_MAGIC_ADDR ((volatile uint32_t *)(G80_SYMVAL(__ram0_end__) - 4))
 
 /* Overrides the weak SonixQMK bootloader_jump(): identical, plus watchdog stop. */
@@ -155,11 +165,14 @@ void bootloader_jump(void) {
 }
 
 /* Overrides the weak sn32_dfu.c mcu_reset() (QK_REBOOT, soft reset): stop the watchdog
- * first so a software reset can never leave it running with a stale configuration. */
+ * first so a software reset can never leave it running with a stale configuration. Keys are
+ * released on the host first, as in bootloader_jump(). */
 void mcu_reset(void) {
 #ifdef RGB_MATRIX_ENABLE
     g80_led_shutdown();
 #endif
+    clear_keyboard();
+    wait_ms(30);
     g80_wdt_stop();
     __DSB();
     NVIC_SystemReset();
@@ -184,10 +197,14 @@ _Static_assert(SN_GPIO3_BASE + offsetof(SN_GPIO3_Type, BCLR) == G80_GPIO3_BCLR, 
 _Static_assert(SN_SYS1_BASE + offsetof(SN_SYS1_Type, AHBCLKEN) == G80_SYS1_AHBCLKEN, "SYS1 AHBCLKEN address");
 _Static_assert(SN_CT16B1_BASE + offsetof(SN_CT16B1_Type, PWMIOENB) == G80_CT16B1_PWMIOENB, "CT16B1 PWMIOENB address");
 
-/* Fault path: no stack use, no C runtime assumptions.
- * Writes the magic at __ram0_end__-4 and requests a system reset (AIRCR.SYSRESETREQ).
- * The watchdog is reset by the system reset and, defensively, stopped again in the
- * early hook before jumping to the ROM. */
+/* Fault path: no stack use, no C runtime assumptions (the record address is a link-time constant).
+ * Records the fault in g80_diag: entered from an exception (LR = EXC_RETURN, top nibble 0xF), the
+ * frame is on MSP or PSP (EXC_RETURN bit 2); only if that SP leaves a whole 32-byte frame inside
+ * the 8 KiB of RAM are the stacked PC (+24) and LR (+20) read, so a corrupt SP can never fault
+ * again here (a fault inside HardFault = lockup on the M0). From chSysHalt (a plain call) LR is
+ * the caller and is stored as is, PC 0. Then fault_count + 1 (saturating at 255), the fault magic
+ * at __ram0_end__-4 and a system reset (AIRCR.SYSRESETREQ). The early hook decides firmware or
+ * ROM ISP (g80_diag_boot). The watchdog is reset by the system reset. */
 __attribute__((naked, noreturn, used)) void galaxy80_fault_to_isp(void) {
     __asm__ volatile(
         "cpsid i                 \n"
@@ -212,8 +229,37 @@ __attribute__((naked, noreturn, used)) void galaxy80_fault_to_isp(void) {
         "str   r1, [r0]          \n"
         "2:                      \n"
 #endif
+        "mov   r2, lr            \n"
+        "ldr   r3, =g80_diag     \n"
+        "str   r2, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_LR) "]\n"
+        "movs  r1, #0            \n"
+        "str   r1, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_PC) "]\n"
+        "lsr   r0, r2, #28       \n"
+        "cmp   r0, #15           \n"
+        "bne   3f                \n" /* not EXC_RETURN: called (chSysHalt) */
+        "mrs   r0, msp           \n"
+        "lsl   r1, r2, #29       \n" /* EXC_RETURN bit 2 -> N: frame on PSP */
+        "bpl   4f                \n"
+        "mrs   r0, psp           \n"
+        "4:                      \n"
+        "ldr   r1, =0x20000000   \n"
+        "sub   r1, r0, r1        \n" /* SP - RAM base, unsigned: below the base wraps high */
+        "ldr   r2, =0x1FE0       \n" /* 8 KiB - 32: the whole frame inside RAM */
+        "cmp   r1, r2            \n"
+        "bhi   3f                \n"
+        "ldr   r1, [r0, #24]     \n" /* stacked PC */
+        "str   r1, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_PC) "]\n"
+        "ldr   r1, [r0, #20]     \n" /* stacked LR */
+        "str   r1, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_LR) "]\n"
+        "3:                      \n"
+        "ldrb  r1, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_COUNT) "]\n"
+        "add   r1, #1            \n"
+        "lsr   r0, r1, #8        \n"
+        "bne   5f                \n" /* 255 stays 255 */
+        "strb  r1, [r3, #" G80_STR(G80_DIAG_OFF_FAULT_COUNT) "]\n"
+        "5:                      \n"
         "ldr   r0, =__ram0_end__ - 4 \n"
-        "ldr   r1, =" G80_STR(G80_BOOT_MAGIC) "\n"
+        "ldr   r1, =" G80_STR(G80_FAULT_MAGIC) "\n"
         "str   r1, [r0]          \n"
         "dsb                     \n"
         "ldr   r0, =" G80_STR(G80_SCB_AIRCR) "\n"
@@ -283,10 +329,27 @@ static __attribute__((noreturn)) void g80_jump_to_rom_isp(void) {
 }
 
 void early_hardware_init_pre(void) {
-    /* (a) SonixQMK software request (QK_BOOT, bootmagic, faults) */
-    if (*G80_MAGIC_ADDR == G80_BOOT_MAGIC) {
+    /* (0) reset cause, before anything else: SYS0_RSTST, then write-1-to-clear so the next boot
+     * sees only its own flags. VERIFY ON HARDWARE: that the flags clear this way and that the mask
+     * ROM boot code leaves them set for us (if it clears them, rst is 0: treated as cold below). */
+    const uint32_t rst = SN_SYS0->RSTST & G80_RSTF_ALL;
+    SN_SYS0->RSTST     = rst;
+    const uint32_t magic = *G80_MAGIC_ADDR;
+    if (magic == G80_BOOT_MAGIC || magic == G80_FAULT_MAGIC) {
         *G80_MAGIC_ADDR = 0;
+    }
+
+    /* (a) SonixQMK software request (QK_BOOT, bootmagic): ROM ISP. A fault: ROM ISP only for the
+     * 3rd fault of the power session or a fault during init (g80_diag_boot), else normal boot. */
+    if (g80_diag_boot(rst, magic)) {
         g80_jump_to_rom_isp();
+    }
+
+    /* F-3: the ISP keys count only after a cold reset. After a watchdog or software reset (a fault
+     * reboot included) a key still held from before the crash must not send the keyboard to the
+     * ISP. RSTST 0 or any POR / EXT / LVD flag: checked as before (fail-safe). */
+    if (g80_diag_rst_warm(rst)) {
+        return;
     }
 
     /* (b) Esc or P held at power-on/reset.
@@ -340,6 +403,14 @@ void board_init(void) {
     SN_GPIO1->MODE = G80_LED_MASK_P1 | G80_COL_MASK_P1; /* 0xFFDF */
     SN_GPIO2->MODE = G80_COL_MASK_P2;                   /* 0x9FFF */
     SN_GPIO3->MODE = G80_LED_MASK_P3;                   /* 0x0008: rows P3.6-11 inputs */
+
+#ifdef G80_FEATURES
+    /* LVD reset armed before anything writes flash (F4, v1.1.0; was the first g80_lpm_task() pass,
+     * after the EEPROM init and USB): a supply sagging during the boot-time EEPROM work resets
+     * cleanly instead of programming at low voltage. SYS0_LVDCTRL = LVDEN | LVDRSTEN | LVDRSTLVL 2
+     * (2.40 V), the stock value (@0x06C4). Reset only, never ISP. Not in the minimal image. */
+    SN_SYS0->LVDCTRL = G80_LVDCTRL_VALUE;
+#endif
 }
 
 /* ------------------------------------------------------------------------- */
@@ -356,15 +427,17 @@ void keyboard_post_init_kb(void) {
     g80_radio_init(); /* UART2 to the radio module */
 #endif
     keyboard_post_init_user();
+    g80_diag.stage = 1; /* a fault from now on reboots into the firmware (g80_diag_boot) */
 }
 
 void housekeeping_task_kb(void) {
     if (g80_wdt_running) {
         g80_wdt_feed();
     }
+    g80_diag_task();
 #ifdef G80_FEATURES
     g80_features_task();
-    g80_host_task();
+    g80_usb_task(); /* USB hang recovery (B3) and host-lost LEDs */
     g80_radio_task();
     g80_lpm_task(); /* deep-sleep countdown, after the radio task (TX state current) */
 #endif
@@ -376,19 +449,87 @@ void housekeeping_task_kb(void) {
  * right before jumping. Never write flash on this path. */
 void bootmagic_reset_eeprom(void) {}
 
+#ifdef BOOTMAGIC_ENABLE
+/* Bootmagic Esc: like the early check, only after a cold reset (F-3). */
+bool bootmagic_should_reset(void) {
+    return !g80_diag_rst_warm(g80_diag.rstst) && (matrix_get_row(BOOTMAGIC_ROW) & (1 << BOOTMAGIC_COLUMN));
+}
+#endif
+
 #ifdef G80_FEATURES
-/* No watchdog feed may keep an endless loop alive. QMK's suspend loop
- * (protocol_pre_task: while (USBD1.state == USB_SUSPENDED) suspend_power_down()) has no exit of
- * its own: if the SN32 driver ever missed the bus wake-up, the keyboard would sit in it for good,
- * dead but fed. A host that really suspended the port sends no SOF, so the 11-bit frame number
- * stands still; if it keeps moving for G80_SUSPEND_LIVE_CALLS consecutive calls (~17 ms each)
- * the "suspended" state is stale: stop feeding and let the watchdog reset the keyboard (normal
- * reboot + re-enumeration). Bounded: the counter only grows while frames move. */
+/* ------------------------------------------------------------------------- */
+/* USB hang recovery (v1.1.0, B3; LLD side: tools/patches/qmk/0002)          */
+/* ------------------------------------------------------------------------- */
+/* restart_usb_driver() (usb_main.c, weak) = D+ pull-up off, driver stopped, 50 ms, started, pull-up on:
+ * the host sees an unplug + plug and re-enumerates the keyboard. That is the only way left to recover
+ * a bus the driver lost track of, and Windows releases every key of a removed device. Re-enumerating
+ * can wake a sleeping PC (connect event on a suspended port); it is used only where the keyboard is
+ * otherwise mute: (a) keys down for a total of >= 1 s (key-down time, taps add up) in one USB suspend
+ * without host remote wake-up (>= 4 s with it: QMK's own remote wake-up did not bring the bus back), (b) the keyboard IN endpoint stuck while the
+ * host is alive, (c) a key pressed while the LEDs are off because the host was lost. Rate-limited per
+ * path; every restart is counted in the reset record (g80_diag, G80_DC_RESTART). */
+#    define G80_SUSP_KEY_CALLS 60      /* suspend-loop calls (~17 ms) with a key down: ~1 s */
+#    define G80_SUSP_KEY_CALLS_RW 240  /* the same when the host enabled remote wake-up: ~4 s */
+#    define G80_SUSP_RESTART_GAP 10000 /* (a) at most once per 10 s */
+#    define G80_SUSP_WAKE_GIVEUP 3000  /* still suspended with frames moving 3 s after the forced wake-up:
+                                        * stop feeding (watchdog reset ~8 s later) */
+#    define G80_IN_STUCK_MS 250        /* (b): a full-speed interrupt transfer takes 1-2 ms */
+#    define G80_IN_STUCK_PASSES 16     /* (b): and seen on this many main-loop passes (a long flash
+                                        * operation between two passes is not a stuck endpoint) */
+#    define G80_IN_RESTART_GAP 5000    /* (b) at most once per 5 s */
+#    define G80_DARK_RESTART_GAP 5000  /* (c) at most once per 5 s */
+#    define G80_DARK_KEY_MS 100        /* (c): a matrix change this recent counts as the key event */
+
+extern volatile uint8_t sn32_usb_ep_ack; /* patch 0002: bit ep = EPn completed a transaction */
+#    define G80_USB_STATUS_REMOTE_WAKEUP 2u /* USBD1.status bit (chibios.c USB_GETSTATUS_REMOTE_WAKEUP_ENABLED) */
+
+
+/* USB guard state, one block (one literal per function instead of one per variable: flash budget) */
+static struct {
+    uint32_t host_frame_t; /* last frame number change */
+    uint32_t host_t;       /* last time the host was seen alive */
+    uint32_t rst_t;        /* last B3 restart (0 = none yet) */
+    uint16_t host_frame;
+    uint16_t susp_frame;
+    uint16_t susp_wake_t;  /* forced wake-up time */
+    uint16_t in_stuck_t;   /* first pass of the current IN-stuck run */
+    uint8_t  in_stuck_n;   /* passes in the current IN-stuck run (0 = none) */
+    uint8_t  susp_live;    /* consecutive suspend-loop calls with the frame number moving */
+    uint8_t  susp_keys;    /* suspend-loop calls with a key down in this episode */
+    bool     susp_woke;    /* forced wake-up done, not yet cleared (housekeeping 3 s later, frozen frames) */
+    bool     in_susp;      /* inside a suspend-loop episode (cleared by every housekeeping pass) */
+    bool     frames_seen;
+    bool     host_dark;    /* LEDs switched off here (not by a USB suspend) */
+} g80u;
+
+/* restart_usb_driver() + keys released, unless the last B3 restart is less than gap ms old.
+ * The restart comes first: with the bus stopped clear_keyboard() can not block in send_report()
+ * (100 ms per report on a stuck endpoint); it still clears every key, mod and extra key in QMK. */
+static bool g80_usb_restart(uint16_t gap) {
+    if (g80u.rst_t != 0 && timer_elapsed32(g80u.rst_t) < gap) {
+        return false;
+    }
+    restart_usb_driver(&USBD1);
+    clear_keyboard();
+    g80u.rst_t = timer_read32() & ~1u; /* never ahead of the clock (0 = "none yet": only at t < 2 ms) */
+    g80_diag_count(G80_DC_RESTART);
+    return true;
+}
+
+/* USB suspend loop guard. QMK's suspend loop (chibios.c protocol_pre_task: while (USBD1.state ==
+ * USB_SUSPENDED) suspend_power_down()) has no exit of its own and runs no keyboard task: no report,
+ * no release, no housekeeping. A host that really suspended the port sends no SOF, so the 11-bit frame
+ * number stands still.
+ * - Frames moving for G80_SUSPEND_LIVE_CALLS consecutive calls (~17 ms each): the "suspended" state is
+ *   stale (a resume the driver missed). PHY/ESD back on and the driver's wake-up path run here, as the
+ *   LLD wake-up interrupt does (state back to the one before the suspend, QMK wake-up event). Once per
+ *   episode; if the keyboard is still suspended with frames moving G80_SUSP_WAKE_GIVEUP ms later, the
+ *   loop stops feeding and the watchdog resets it (the v1.0.0 behaviour, now the backstop).
+ * - A key down while suspended (see g80_usb_restart above): restart_usb_driver().
+ * Bounded: the watchdog is fed unless the backstop fires. */
 #    ifndef G80_SUSPEND_LIVE_CALLS
 #        define G80_SUSPEND_LIVE_CALLS 30 /* ~0.5 s of SOF traffic while "suspended" */
 #    endif
-static uint16_t g80_susp_frame;
-static uint8_t  g80_susp_live;
 
 /* Host-lost detection: many PCs keep the USB 5 V on when
  * switched off, so the keyboard stays powered, but the host is gone without the bus being seen as
@@ -402,21 +543,16 @@ static uint8_t  g80_susp_live;
 #        define G80_HOST_LOST_MS 2000
 #    endif
 #    define G80_HOST_FRAME_MS 50 /* no frame change for this long = no SOF */
-static uint16_t g80_host_frame;
-static uint32_t g80_host_frame_t;  /* last frame number change */
-static uint32_t g80_host_t;        /* last time the host was seen alive */
-static bool     g80_frames_seen;
-static bool     g80_host_dark;     /* LEDs switched off here (not by a USB suspend) */
 
 static void g80_host_seen(void) {
-    g80_host_t = g80_host_frame_t = timer_read32();
+    g80u.host_t = g80u.host_frame_t = timer_read32();
 }
 
 static void g80_host_task(void) {
     if (g80_wl_active()) { /* no USB host in wireless: the LEDs follow the radio */
-        g80_host_t = timer_read32();
-        if (g80_host_dark) {
-            g80_host_dark = false;
+        g80u.host_t = timer_read32();
+        if (g80u.host_dark) {
+            g80u.host_dark = false;
             rgb_matrix_set_suspend_state(false);
         }
         return;
@@ -425,23 +561,60 @@ static void g80_host_task(void) {
         return; /* USB clock off (switching to wireless): no frame register to read */
     }
     const uint16_t f = (uint16_t)usbGetFrameNumberX(&USBD1);
-    if (f != g80_host_frame) {
-        g80_host_frame   = f;
-        g80_host_frame_t = timer_read32();
-        g80_frames_seen  = true;
+    if (f != g80u.host_frame) {
+        g80u.host_frame   = f;
+        g80u.host_frame_t = timer_read32();
+        g80u.frames_seen  = true;
     }
-    const bool alive = g80_frames_seen ? timer_elapsed32(g80_host_frame_t) < G80_HOST_FRAME_MS : USBD1.state == USB_ACTIVE;
+    const bool alive = g80u.frames_seen ? timer_elapsed32(g80u.host_frame_t) < G80_HOST_FRAME_MS : USBD1.state == USB_ACTIVE;
     if (alive) {
-        g80_host_t = timer_read32();
-        if (g80_host_dark) {
-            g80_host_dark = false;
+        g80u.host_t = timer_read32();
+        if (g80u.host_dark) {
+            g80u.host_dark = false;
             rgb_matrix_set_suspend_state(false);
         }
-    } else if (timer_elapsed32(g80_host_t) >= G80_HOST_LOST_MS && !rgb_matrix_get_suspend_state()) {
+    } else if (!g80_frst_running && timer_elapsed32(g80u.host_t) >= G80_HOST_LOST_MS && !rgb_matrix_get_suspend_state()) {
         /* also after a USB suspend/wake-up cycle lit them again while the host is still gone */
-        g80_host_dark = true;
+        g80u.host_dark = true;
         rgb_matrix_set_suspend_state(true);
     }
+
+    /* (b) IN-endpoint watchdog: configured, host alive (frames moving), and the keyboard endpoint
+     * (EP1; in report protocol also the shared EP: NKRO and extra keys) "transmitting" without a single
+     * completed transaction for G80_IN_STUCK_MS over G80_IN_STUCK_PASSES passes. A busy endpoint
+     * completes one every 1-2 ms (sn32_usb_ep_ack, set by the USB ISR). The boot protocol (BIOS) polls
+     * only EP1, so the shared EP is not watched there. */
+    const uint8_t ack = sn32_usb_ep_ack;
+    sn32_usb_ep_ack   = 0; /* an ack set in between is lost: one pass, far below the threshold */
+    const uint16_t watch = (1u << KEYBOARD_IN_EPNUM) | (usb_device_state_get_protocol() == USB_PROTOCOL_REPORT ? (1u << SHARED_IN_EPNUM) : 0u);
+    if (USBD1.state == USB_ACTIVE && alive && (USBD1.transmitting & watch & ~(uint16_t)ack)) {
+        if (g80u.in_stuck_n == 0) {
+            g80u.in_stuck_t = timer_read();
+        }
+        if (g80u.in_stuck_n < 255) {
+            g80u.in_stuck_n++;
+        }
+        if (g80u.in_stuck_n >= G80_IN_STUCK_PASSES && timer_elapsed(g80u.in_stuck_t) >= G80_IN_STUCK_MS && g80_usb_restart(G80_IN_RESTART_GAP)) {
+            g80_diag_count(G80_DC_IN_STUCK);
+        }
+    } else {
+        g80u.in_stuck_n = 0;
+    }
+
+    /* (c) host lost (LEDs dark) and a key event: the PC may be back without re-enumerating us */
+    if (g80u.host_dark && last_matrix_activity_elapsed() < G80_DARK_KEY_MS) {
+        g80_usb_restart(G80_DARK_RESTART_GAP);
+    }
+}
+
+/* any key down in the matrix (in the suspend loop: as scanned by suspend_wakeup_condition()) */
+static bool g80_any_key(void) {
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        if (matrix_get_row(r)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void suspend_power_down_kb(void) {
@@ -452,24 +625,81 @@ void suspend_power_down_kb(void) {
         }
         return; /* just stopped: the loop ends, no frame register to read with the USB clock off */
     }
-    const uint16_t f = (uint16_t)usbGetFrameNumberX(&USBD1);
-    if (f != g80_susp_frame) {
-        g80_susp_frame = f;
-        if (g80_susp_live < 255) {
-            g80_susp_live++;
+    if (!g80u.in_susp) {
+        g80u.in_susp   = true;
+        g80u.susp_keys = 0;
+        g80_diag_count(G80_DC_SUSPEND);
+    }
+    g80_diag.live.usb = USB_SUSPENDED | ((SN32_USB->CFG & mskPHY_EN) ? 0u : G80_DIAG_USB_PHY_OFF);
+    bool           feed = true;
+    const uint16_t f    = (uint16_t)usbGetFrameNumberX(&USBD1);
+    if (f != g80u.susp_frame) {
+        g80u.susp_frame = f;
+        if (g80u.susp_live < 255) {
+            g80u.susp_live++;
         }
     } else {
-        g80_susp_live = 0;
+        g80u.susp_live = 0;
+        g80u.susp_woke = false; /* bus really idle: a later stale suspend gets its own wake-up */
     }
-    if (g80_wdt_running && g80_susp_live < G80_SUSPEND_LIVE_CALLS) {
+    if (g80u.susp_live >= G80_SUSPEND_LIVE_CALLS) {
+        if (!g80u.susp_woke) {
+            g80u.susp_woke   = true;
+            g80u.susp_wake_t = timer_read();
+            g80_diag_count(G80_DC_WAKE);
+            /* what the LLD does on BUS_WAKEUP, from thread context: the USB interrupt is masked in the
+             * NVIC for the whole sequence (the event callback re-enables interrupts through its
+             * FromISR unlock, and the USB ISR shares the driver state and QMK's event queue) */
+            NVIC_DisableIRQ(SN32_USB_NUMBER);
+            osalSysLock();
+            SN32_USB->CFG |= (mskESD_EN | mskPHY_EN);
+            _usb_wakeup(&USBD1); /* no-op unless USB_SUSPENDED; QMK queues resumed, WAKEUP event */
+            osalSysUnlock();
+            NVIC_EnableIRQ(SN32_USB_NUMBER);
+        } else if (timer_elapsed(g80u.susp_wake_t) >= G80_SUSP_WAKE_GIVEUP) {
+            feed = false; /* backstop: watchdog reset */
+        }
+    }
+    if (g80_any_key()) {
+        if (g80u.susp_keys < 255) {
+            g80u.susp_keys++;
+        }
+        const uint8_t need = (USBD1.status & G80_USB_STATUS_REMOTE_WAKEUP) ? G80_SUSP_KEY_CALLS_RW : G80_SUSP_KEY_CALLS;
+        if (g80u.susp_keys >= need && g80_usb_restart(G80_SUSP_RESTART_GAP)) {
+            g80u.susp_keys = 0; /* the state is READY now: the loop ends after this call */
+        }
+    }
+    if (g80_wdt_running && feed) {
         g80_wdt_feed();
     }
     suspend_power_down_user();
 }
 
+/* housekeeping (main loop, so never inside the suspend loop) */
+static void g80_usb_task(void) {
+    g80u.in_susp = false;
+    if (g80u.susp_woke && timer_elapsed(g80u.susp_wake_t) >= G80_SUSP_WAKE_GIVEUP) {
+        g80u.susp_woke = false; /* out of the loop for 3 s since the forced wake-up: it worked */
+    }
+    g80_host_task();
+}
+
 void suspend_wakeup_init_kb(void) {
-    g80_susp_live = 0;
+    g80u.susp_live = 0;
     g80_host_seen();
+    /* B3: QMK dropped the reports queued at the suspend and the LLD (patch 0002) disarmed the armed one,
+     * so the host may still hold a key whose release never left (E1: a key repeating). Keys and mods
+     * were just cleared by suspend_wakeup_init(): send the empty report again, past the "unchanged"
+     * filter of send_keyboard_report() (which only refreshes the mods field here). */
+    send_keyboard_report();
+#    ifdef NKRO_ENABLE
+    if (host_can_send_nkro() && keymap_config.nkro) {
+        host_nkro_send(nkro_report);
+    } else
+#    endif
+    {
+        host_keyboard_send(keyboard_report);
+    }
     suspend_wakeup_init_user();
 }
 #else
@@ -510,6 +740,14 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
     if (!g80_features_process_record(keycode, record)) {
         return false;
     }
+#    if defined(VIA_ENABLE) && defined(DYNAMIC_KEYMAP_ENABLE)
+    if (keycode >= QK_MACRO_0 && keycode <= QK_MACRO_15) { /* before QMK's player (via.c): F-2 */
+        if (record->event.pressed) {
+            g80_macro_send((uint8_t)(keycode - QK_MACRO_0));
+        }
+        return false;
+    }
+#    endif
 #endif
     switch (keycode) {
         case G80_SBOOT:

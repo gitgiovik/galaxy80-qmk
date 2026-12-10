@@ -10,7 +10,9 @@
 #   G80_KBD_SRC   keyboard directory to copy in (default: <repo>/keyboards/epomaker/galaxy80)
 #
 # The tree is pinned to one commit; the submodule gitlinks of that commit are verified against the
-# table below. Re-running refreshes the keyboard copy only.
+# table below. Then the patches in tools/patches/qmk/NNNN-*.patch are applied in order (git apply
+# --check first; a patch that already reverse-applies is skipped, so re-running is safe). Re-running
+# refreshes the keyboard copy and leaves applied patches as they are.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -53,6 +55,19 @@ echo "$SUBMODULES" | while read -r path sha; do
     git submodule update --init --depth 1 -- "$path" 2>/dev/null || git submodule update --init -- "$path"
   fi
   [ "$(git -C "$path" rev-parse HEAD)" = "$sha" ] || { echo "ERROR: $path is not at $sha" >&2; exit 1; }
+done
+
+# Patches to the pinned tree (tools/patches/qmk, see docs/building.md), in name order. Idempotent: a patch
+# whose reverse applies cleanly is already in; anything else must apply cleanly or the fetch stops.
+for p in "$REPO"/tools/patches/qmk/[0-9][0-9][0-9][0-9]-*.patch; do
+  [ -f "$p" ] || continue
+  if git apply --reverse --check "$p" 2>/dev/null; then
+    echo "patch already applied: $(basename "$p")"
+    continue
+  fi
+  git apply --check "$p" || { echo "ERROR: $(basename "$p") does not apply to $QMK_DIR" >&2; exit 1; }
+  git apply "$p"
+  echo "patch applied: $(basename "$p")"
 done
 
 # Copy (not symlink: works the same on Windows and Linux) the keyboard directory into the tree.

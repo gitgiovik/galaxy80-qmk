@@ -21,6 +21,14 @@
 //  - the write-log fill level (g80_wl_log_free), taken from the addresses the wear-leveling layer
 //    reads during playback and writes afterwards, so that a write which will trigger a
 //    consolidation can wait for the write gate (g80_settings.h).
+//  - write latch (W4, v1.1.0): a program is only ever made on an erased line (0xFFFFFFFF) and read
+//    back. The first failure (a program that does not verify, a line not erased, a consolidation
+//    that can not complete) sets wear_leveling_degraded (QMK patch 0001) and the
+//    G80_DIAG_F_FLASH_FAIL flag of the reset record: from then on until the next boot every write,
+//    write_bulk and erase is refused at once. Without it QMK restarts its log at the log start after
+//    a failed consolidation and the next entries would be AND-merged into the old ones. The cache in
+//    RAM keeps the current values for the session; the next boot reads what is stored (old values
+//    or, through the recovery below, the consolidation's), never zeros.
 //
 // Safe consolidation (backing_store_write_bulk(0, cache) right after the deferred erase):
 //   state log ST = 32 raw words (2 sectors, erased = 0xFFFFFFFF), one 4 B program each:
@@ -50,6 +58,7 @@
 #include "fnv.h"
 #include "wear_leveling.h"
 #include "wear_leveling_internal.h"
+#include "g80_diag.h"
 
 void     g80_wdt_kick(void);     /* galaxy80.c: watchdog feed, no-op before the watchdog runs */
 uint32_t g80_wl_log_free(void);  /* g80_via.h */
@@ -83,9 +92,17 @@ static uint32_t g80_wl_log_end = (WEAR_LEVELING_BACKING_SIZE);
 static bool     g80_wl_erase_pending; /* backing_store_erase() called, not yet resolved */
 static bool     g80_wl_trust_main;    /* phase-1 recovery: main is the base, the hash reads are faked */
 static uint32_t g80_wl_fake_hash[2];
+bool            g80_wl_blank; /* boot: data word 0 and the hash word 0 erased or zero (blank / just flashed) */
 
 uint32_t g80_wl_log_free(void) {
     return (WEAR_LEVELING_BACKING_SIZE) - g80_wl_log_end;
+}
+
+/* W4 latch: no flash write until the next boot (see the header). Returns false for the caller. */
+static bool g80_wl_fail(void) {
+    wear_leveling_degraded = true;
+    g80_diag.flags |= G80_DIAG_F_FLASH_FAIL;
+    return false;
 }
 
 /* n sectors from a, one watchdog feed per sector. No status: a failed erase shows as a failed
@@ -98,16 +115,16 @@ static void g80_erase(uint32_t a, uint32_t n) {
     }
 }
 
-/* n lines src[k] ^ x at a (x = ~0: logical -> stored complement), each one read back; one feed
- * every 16 lines */
+/* n lines src[k] ^ x at a (x = ~0: logical -> stored complement), each one on an erased line only
+ * and read back (a failure latches, g80_wl_fail); one feed every 16 lines */
 static bool g80_prog(uint32_t a, const uint32_t *src, uint32_t n, uint32_t x) {
     for (uint32_t k = 0; k < n; ++k, a += 4u) {
         if (!(k % G80_LINES)) {
             g80_wdt_kick();
         }
         uint32_t v = src[k] ^ x;
-        if (flashProgram(G80_FL, a, 4u, (const uint8_t *)&v) != FLASH_NO_ERROR || G80_RD(a) != v) {
-            return false;
+        if (G80_RD(a) != 0xFFFFFFFFu || flashProgram(G80_FL, a, 4u, (const uint8_t *)&v) != FLASH_NO_ERROR || G80_RD(a) != v) {
+            return g80_wl_fail();
         }
     }
     return true;
@@ -178,9 +195,9 @@ static void g80_erase_all(void) {
 }
 
 /* the deferred erase + write_bulk(0, cache): sector by sector, see the header. A false return
- * (a program verify failed, or the state log is full) leaves the old log in place: the later log
- * writes fail their read-back and nothing more persists until the next boot, whose phase-1
- * recovery completes the consolidation. Only on a flash error; no stored data is lost. */
+ * (a program verify failed, or the state log is full) leaves the old log in place and latches
+ * (backing_store_write_bulk): nothing more is written until the next boot, whose phase-1 recovery
+ * completes the consolidation. Only on a flash error; no stored data is lost. */
 static bool g80_consolidate(const uint32_t *v) {
     g80_wl_erase_pending = false;
     if (!g80_wl_trust_main) {
@@ -244,11 +261,13 @@ static void g80_recover(void) {
                 last = w;
             }
         }
+        bool trust = true;
         if (ph2) {
-            /* main is final: finish phase 2 */
+            /* main is final: finish phase 2. If the hash does not program (latched), main is still
+             * trusted below with its hash faked and the state is kept: retried at the next boot. */
             uint32_t hw[2] = {(uint32_t)h, (uint32_t)(h >> 32)};
             g80_erase(G80_WL_HASH, 16);
-            last = !g80_prog(G80_WL_HASH, hw, 2, ~0u); /* 1: keep the state, retried at the next boot */
+            trust = !g80_prog(G80_WL_HASH, hw, 2, ~0u);
         } else {
             /* phase 1: complete the sector cut while main i was being erased / programmed */
             uint32_t        i    = last >> 20 & 15u;
@@ -258,11 +277,13 @@ static void g80_recover(void) {
                 g80_erase(main, 1);
                 g80_prog(main, scr, G80_LINES, 0);
             }
-            h                   = g80_main_fnv();
+            h = g80_main_fnv();
+        }
+        last = trust;
+        if (trust) {
             g80_wl_fake_hash[0] = (uint32_t)h;
             g80_wl_fake_hash[1] = (uint32_t)(h >> 32);
             g80_wl_trust_main   = true;
-            last                = 1;
         }
     }
     if (!last) {
@@ -274,6 +295,9 @@ static void g80_recover(void) {
 bool backing_store_init(void) {
     // Re-lock the EFL: after the bootloader it may still be unlocked.
     backing_store_lock();
+    /* blank band (erased, or the .bin's 0x00 padding after a flash): tells the boot check's first-boot
+     * initialisation from a real loss of data (g80_boot_check, g80_diag wipe reason) */
+    g80_wl_blank = G80_RD(G80_WL_BASE) + 1u <= 1u && G80_RD(G80_WL_HASH) + 1u <= 1u;
     g80_recover();
     return true;
 }
@@ -282,13 +306,20 @@ bool backing_store_unlock(void) {
     return eflStart(&EFLD1, NULL) == HAL_RET_SUCCESS;
 }
 
-/* Deferred: the next call tells a consolidation (write_bulk(0)) from a format (anything else). */
+/* Deferred: the next call tells a consolidation (write_bulk(0)) from a format (anything else).
+ * Refused while latched (W4). */
 bool backing_store_erase(void) {
+    if (wear_leveling_degraded) {
+        return false;
+    }
     g80_wl_erase_pending = true;
     return true;
 }
 
 bool backing_store_write(uint32_t address, backing_store_int_t value) {
+    if (wear_leveling_degraded) {
+        return false; /* W4 latch: until the next boot */
+    }
     if (g80_wl_erase_pending) {
         g80_erase_all();
     }
@@ -307,8 +338,11 @@ bool backing_store_write(uint32_t address, backing_store_int_t value) {
 }
 
 bool backing_store_write_bulk(uint32_t address, backing_store_int_t *values, size_t item_count) {
+    if (wear_leveling_degraded) {
+        return false; /* W4 latch: until the next boot */
+    }
     if (address == 0 && g80_wl_erase_pending) {
-        return g80_consolidate(values);
+        return g80_consolidate(values) || g80_wl_fail();
     }
     for (size_t i = 0; i < item_count; ++i) {
         if (!backing_store_write(address + (i * BACKING_STORE_WRITE_SIZE), values[i])) {

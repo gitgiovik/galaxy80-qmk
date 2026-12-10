@@ -202,10 +202,10 @@ def run(ctx):
         ch0 = [t for t in types if t[1] == 0]
         ok = (res.get('valid') is True and res.get('ok') and len(res.get('keys', [])) == 84 and len(keys) == 94 and not wrong
               and ('color-palette', 0, 20) in ch0 and not [t for t in ch0 if t[2] == 1] and ('dropdown', 0, 19) in ch0
-              and sorted(t[2] for t in ch0) == list(range(2, 35)))
+              and sorted(t[2] for t in ch0) == list(range(2, 37)))
         check('S4-JSON-reader', 'VIA reader (@the-via/reader 1.14.4, node): definition valid; all 84 keys + 10 layout-option keys carry "li" = '
               'their rgb_matrix LED (ISO/JIS extras without LED: the neighbour LED); key painter = color-palette control; channel-0 id 1 '
-              'left to the painter protocol; bar mode on id 19; custom ids 2..34', ok,
+              'left to the painter protocol; bar mode on id 19; custom ids 2..36', ok,
               'valid=%s exc=%s keys=%d (+options %d) wrong li=%s, channel-0 controls=%s' % (
                   res.get('valid'), res.get('exception'), len(res.get('keys', [])), len(res.get('optionKeys', [])), wrong[:4], sorted(ch0, key=lambda t: t[2])))
 
@@ -405,7 +405,7 @@ def run(ctx):
             m2.run(500)
             kc2 = do(m2, 500, lambda mm: mm.call('dynamic_keymap_get_keycode', 0, 2, 5))
             ok = kc == 0x17 and lay == 3 and mac >= 100 and ver == 1 and st['A'] == 1 and st['F'] == 15 and kc2 == 0x05
-            check('S4-VIA-layout', 'VIA EEPROM layout check (via_init_kb): stage-3 EEPROM (4 layers, 4-bit colours, keymap edited) under the stage-4 '
+            check('S4-VIA-layout', 'VIA EEPROM layout check (g80_boot_check, layout byte): stage-3 EEPROM (4 layers, 4-bit colours, keymap edited) under the stage-4 '
                   'image -> keymaps reset to the defaults (T back), per-key defaults, 3 layers, macros >= 100 B, VIA magic valid; a stage-4 '
                   'keymap edit then survives the next power cycle (no reset loop)', ok,
                   'after upgrade %s; edited T=B -> after power cycle %#x' % (st, kc2))
@@ -585,9 +585,10 @@ def run(ctx):
         # they are g80_erase (n sectors, one feed each) and g80_prog (n lines, one feed per 16) in
         # g80_wear_leveling.c, both bounded by their count argument
         check('S4-WDT-sites', 'static audit: g80_wdt_kick() is called only from g80_pk_store (bounded: index only grows, <= 186 runs), '
-              'g80_config_save_now (straight line) and the wear-leveling flash loops g80_erase (n sectors) / g80_prog (n lines); '
+              'g80_config_save_now (straight line), the wear-leveling flash loops g80_erase (n sectors) / g80_prog (n lines) and the '
+              'macro player g80_mac_next (one feed per macro byte and per 10 ms of a delay capped at 10 s, B1 F-2); '
               'no loop that can spin forever contains a feed',
-              callers <= {'g80_pk_store', 'g80_config_save_now', 'g80_erase', 'g80_prog'} and callers,
+              callers <= {'g80_pk_store', 'g80_config_save_now', 'g80_erase', 'g80_prog', 'g80_mac_next'} and callers,
               'callers=%s' % sorted(callers))
 
         # (b) flash controller stuck BUSY inside a deferred save, right after g80_wdt_kick: watchdog resets
@@ -610,27 +611,39 @@ def run(ctx):
               'stuck from %.0f ms, last feed %.1f ms (%s), WDT reset at %s, feeds while hung=%s' % (
                   hung.get('t', -1), last_feed or -1, set(stuck_in[-1:]) or '-', wr[:1], len(stuck_in)))
 
-        # (c) USB "suspended" but the host keeps sending SOFs (missed wake-up): feeding stops -> reset
+        # (c) USB "suspended" but the host keeps sending SOFs (missed wake-up): v1.1.0 (B3) forces the
+        # wake-up after ~0.5 s instead of starving the watchdog; the watchdog stays the backstop when the
+        # wake-up does not take (saved state SUSPENDED as well): feeding stops 3 s after it -> reset.
+        # (suite_usb_hang.py covers the paths through the real USB interrupt.)
         m = mkq('via')
         m.run(400)
         usbd = m.sym['USBD1']
 
         def susp(mm, live):
             mm.usb_frmno_live = live
+            mm.uc.mem_write(usbd + 92, b'\x05')     # USBDriver.saved_state: the wake-up can not take
             mm.uc.mem_write(usbd, b'\x05')
         m.inject = [(420, lambda mm: susp(mm, True))]
-        m.run(10500)
+        m.run(13500)
         wr = [x for x in m.resets if x[1] == 'WDT']
+        mw = mkq('via')
+        mw.run(400)
+        usbdw = mw.sym['USBD1']
+        mw.inject = [(420, lambda mm: (setattr(mm, 'usb_frmno_live', True), mm.uc.mem_write(usbdw, b'\x05')))]
+        mw.run(10500)
+        woke = mw.uc.mem_read(usbdw, 1)[0] != 5 and not mw.resets
         m2 = mkq('via')
         m2.run(400)
         usbd2 = m2.sym['USBD1']
         m2.inject = [(420, lambda mm: (setattr(mm, 'usb_frmno_live', False), mm.uc.mem_write(usbd2, b'\x05')))]
         m2.run(12500)
         fs = [f for f in m2.wdt_feeds if f[0] * 1e3 > 12000]
-        check('S4-WDT-suspend', 'USB suspend loop: state SUSPENDED while SOF frames keep coming (stale suspend, missed wake-up) -> the loop '
-              'stops feeding after ~0.5 s -> watchdog reset (~8.7 s); real suspend (no SOF) for 12 s -> still fed, no reset',
-              bool(wr) and 8600 < wr[0][0] < 9400 and not m2.resets and fs and all(f[1] == 'suspend_power_down_kb' for f in fs),
-              'stale: WDT reset at %s; real suspend: resets=%s, feeds after 12 s=%d by %s' % (wr[:1], m2.resets, len(fs), sorted(set(f[1] for f in fs))))
+        check('S4-WDT-suspend', 'USB suspend loop: state SUSPENDED while SOF frames keep coming (stale suspend, missed wake-up) -> '
+              'forced wake-up, no reset in 10 s (B3); wake-up that can not take -> feeding stops 3 s after it -> watchdog reset '
+              '(~12.1 s); real suspend (no SOF) for 12 s -> still fed, no reset',
+              woke and bool(wr) and 11600 < wr[0][0] < 12800 and not m2.resets and fs and all(f[1] == 'suspend_power_down_kb' for f in fs),
+              'stale: woken=%s (resets %s); wake-up not taking: WDT reset at %s; real suspend: resets=%s, feeds after 12 s=%d by %s' % (
+                  woke, mw.resets, wr[:1], m2.resets, len(fs), sorted(set(f[1] for f in fs))))
 
         # (d) main loop hung after a VIA storm (feeds from VIA commands / keys no longer happen): reset
         m = mkq('via')

@@ -32,6 +32,8 @@
 #    include "dynamic_keymap.h"
 #    include "keymap_introspection.h"
 #    include "g80_version.h"
+#    include "g80_diag.h"
+#    include "wear_leveling.h"
 /* The reproducible VIA EEPROM magic needs the keyboard's version.h shadow ahead of the generated one
  * on the include path that quantum/via.c also uses (angle include: not this file's directory). */
 #    include <version.h>
@@ -46,6 +48,8 @@ _Static_assert(RAW_OUT_CAPACITY <= 4, "V-7: at most 4 VIA packets per raw_hid_ta
  * + patch. The json lists the matching option. */
 _Static_assert(sizeof(G80_FW_VERSION) == 6, "G80_FW_VERSION must be d.d.d");
 #    define G80_FW_VIA_CODE ((G80_FW_VERSION[0] - '0') * 100 + (G80_FW_VERSION[2] - '0') * 10 + (G80_FW_VERSION[4] - '0'))
+
+#    define G80_VIA_PKT 32 /* VIA packet = RAW HID report size (RAW_EPSIZE) */
 
 /* the VIA key painter switches keys off instead of painting them (value id 21) */
 static bool g80_pk_paint_off;
@@ -94,7 +98,14 @@ enum g80_via_value {
     G80_VIA_LED_OFF,      /* 32 dropdown: LEDs off after (wired and wireless) */
     G80_VIA_FW_VERSION,   /* 33 dropdown, read-only: firmware version */
     G80_VIA_PK_UNSAVED,   /* 34 dropdown, read-only: painted colours not applied yet */
+    G80_VIA_DIAG,         /* 35 read-only: reset record (g80_diag.h), value[0] = page 0 / 1 */
+    G80_VIA_SAVE_PENDING, /* 36 read-only: 1 while a settings / per-key / EEPROM write is pending,
+                           * 2 while the flash backend is latched (W4: nothing reaches the flash until the next boot) */
+    G80_VIA_PK_RAW,       /* 37 not in the json: raw per-key table, [off, len <= 26, bytes] (backup tool) */
 };
+
+/* id 37: bytes per packet (value[2..27] of the 29-byte value area) */
+#    define G80_VIA_PK_RAW_MAX 26u
 
 /* SOCD pair bit (socd_pair_off) of the VIA ids 8..11 */
 static const uint8_t g80_via_pair_bit[4] = {1u << 1, 1u << 0, 1u << 3, 1u << 2};
@@ -242,6 +253,16 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
                 case G80_VIA_PK_PALETTE:
                 case G80_VIA_FW_VERSION: /* read-only */
                 case G80_VIA_PK_UNSAVED:
+                case G80_VIA_DIAG:
+                case G80_VIA_SAVE_PENDING:
+                    break;
+                case G80_VIA_PK_RAW: /* RAM only and unsaved until Apply (id 24) */
+                    if (value[1] <= G80_VIA_PK_RAW_MAX && (uint16_t)value[0] + value[1] <= G80_PK_BYTES) {
+                        memcpy(&g80_pk[value[0]], &value[2], value[1]);
+                        g80_pk_dirty = true;
+                    } else {
+                        *command_id = id_unhandled;
+                    }
                     break;
                 case G80_VIA_PK_PAINT_OFF:
                     g80_pk_paint_off = value[0] != 0;
@@ -331,6 +352,32 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
                 case G80_VIA_PK_UNSAVED:
                     value[0] = g80_pk_dirty;
                     break;
+                case G80_VIA_DIAG: {
+                    /* page 0 (value[0] = 0): record bytes 0..28, the first is the cause (shown by the
+                     * VIA dropdown). Any other page: record bytes 29..39, then eeconfig_user (4 B,
+                     * little endian: persistent reset counter bits 16..23, its cause 24..27); the
+                     * rest of the packet is echoed as sent. */
+                    if (value[0]) {
+                        memcpy(value, (const uint8_t *)&g80_diag + (G80_VIA_PKT - 3u), sizeof(g80_diag) - (G80_VIA_PKT - 3u));
+                        memcpy(&value[sizeof(g80_diag) - (G80_VIA_PKT - 3u)], &g80_ucfg.raw, 4);
+                    } else {
+                        memcpy(value, &g80_diag, G80_VIA_PKT - 3u);
+                    }
+                    break;
+                }
+                case G80_VIA_SAVE_PENDING:
+                    /* 2 wins: a latched session accepts every change in RAM and loses it at the next boot.
+                     * Read here only: g80_save_pending() (deep-sleep gate, g80_lpm.c) does not see the latch,
+                     * so a latched keyboard still sleeps and turns its LEDs off. */
+                    value[0] = wear_leveling_degraded ? 2 : g80_save_pending();
+                    break;
+                case G80_VIA_PK_RAW:
+                    if (value[1] <= G80_VIA_PK_RAW_MAX && (uint16_t)value[0] + value[1] <= G80_PK_BYTES) {
+                        memcpy(&value[2], &g80_pk[value[0]], value[1]);
+                    } else {
+                        *command_id = id_unhandled;
+                    }
+                    break;
                 case G80_VIA_PK_PAINT_OFF:
                     value[0] = g80_pk_paint_off;
                     break;
@@ -361,7 +408,6 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
 /* ------------------------------------------------------------------------- */
 /* Deferred VIA EEPROM writes                                                 */
 /* ------------------------------------------------------------------------- */
-#    define G80_VIA_PKT 32 /* VIA packet = RAW HID report size (RAW_EPSIZE) */
 #    define G80_VQ_STEP_BYTES 2u /* EEPROM bytes written per step (one keycode) */
 #    define G80_VQ_KEYS (DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS)
 /* Log bytes one step can append: QMK writes these bytes one by one (eeprom_update_byte: one 4 B
@@ -466,6 +512,11 @@ bool g80_via_command(uint8_t *data, uint8_t length) {
     }
     if (data[0] != id_get_keyboard_value) {
         g80_led_activity(); /* any VIA command but the key tester / uptime polling lights the LEDs */
+    }
+    /* T-SEC-4: QMK copies "size" bytes of keymap / macro buffer into the 32-byte packet without a
+     * bound (quantum/via.c, "size <= 28" is only a comment): clamp it */
+    if ((data[0] == id_dynamic_keymap_get_buffer || data[0] == id_dynamic_keymap_macro_get_buffer) && data[3] > G80_VIA_PKT - 4) {
+        data[3] = G80_VIA_PKT - 4;
     }
     if (data[0] == id_custom_save && data[1] == id_qmk_rgb_matrix_channel) {
         g80_save_rgb = true;

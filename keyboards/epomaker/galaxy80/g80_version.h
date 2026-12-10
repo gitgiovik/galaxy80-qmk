@@ -6,7 +6,7 @@
 #pragma once
 
 /* Firmware version string. */
-#define G80_FW_VERSION "1.0.0"
+#define G80_FW_VERSION "1.1.0"
 
 /* Fixed stand-in for QMK_BUILDDATE (format "YYYY-MM-DD-HH:MM:SS"). VIA derives its EEPROM magic
  * from digits 2..3, 5..6 and 8..9 of this string, so a build date would make every build of the

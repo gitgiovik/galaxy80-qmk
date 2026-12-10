@@ -405,16 +405,21 @@ def fault_case(tid, name, inj, kind='default', white=True):
     m.keep_reg_writes = m.keep_col_reads = False
     m.inject = [(240, set_white)] if white else []
     m.inject.append((300, inj))
-    r = m.run(500)
-    i = m.isp or {}
-    ok = (r == 'ISP' and any(x[1] == 'SYSRESETREQ' for x in m.resets) and i.get('boot') == 1
-          and m.sym.func(i.get('lr', 0)) == 'early_hardware_init_pre'
-          and i.get('addr') == 0x1FFF0300 and ram32(m, 0x20001FFC) == 0 and i.get('usb_touched') is None)
+    r = m.run(900)
+    # v1.1.0 (B1): a fault after init reboots into the firmware with the cause in the reset record
+    # (g80_diag, first byte = 5 FAULT); only the 3rd fault of a power session or a fault during init
+    # goes to the ROM ISP (suite_reset.py T-RST-2 / T-RST-2b)
+    rec = m.ram_read(m.sym['g80_diag'], 40)
+    cause, stage = rec[0], rec[21]          # stage 1: keyboard_post_init_kb of the new boot completed
+    ok = (r == 'TIME' and m.isp is None and [x[1] for x in m.resets] == ['SYSRESETREQ'] and m.boot_index == 1
+          and stage == 1 and cause == 5 and ram32(m, 0x20001FFC) == 0)
     eok, edet = exit_ok(m, 'SYSRESETREQ@')
     lit_before = recent_select_rise(m, 290)
-    check(tid, name + ' -> LEDs off, magic + SYSRESETREQ -> early hook -> ROM ISP [E-L11]', ok and eok and (lit_before or not white),
-          'result=%s, resets=%s, faults=%s, ISP boot#%s caller=%s, LEDs lit just before=%s, %s' % (
-              r, m.resets, [f[2] for f in m.faults][:1], i.get('boot'), m.sym.at(i.get('lr', 0)), lit_before, edet))
+    check(tid, name + ' -> LEDs off, fault record + magic + SYSRESETREQ -> early hook -> firmware reboot, cause FAULT [E-L11, B1]',
+          ok and eok and (lit_before or not white),
+          'result=%s, resets=%s, faults=%s, ISP=%s, boot#%d post-init done=%s, record cause=%d, LEDs lit just before=%s, %s' % (
+              r, m.resets, [f[2] for f in m.faults][:1], m.isp is not None, m.boot_index, stage == 1, cause,
+              lit_before, edet))
     return m
 
 
@@ -663,10 +668,14 @@ if want('E-L1') or want('E-L2') or want('E-L3') or want('E-L4') or want('E-L5') 
         for k in range(4):
             mm.call('eeconfig_update_kb', 0x00000010 * (k + 1))
         mm.note('INJECT: 4 eeconfig_update_kb() -> %d flash ops' % (len(mm.flash_ops) - n0))
-    mv.inject = [(300, set_white), (400, via_write)]
-    r = mv.run(600)
+    # B2: the first-boot EEPROM initialisation runs in keyboard_pre_init_kb, before USB and the main loop
+    # (~1.7 s with the 2 ms stall per flash op): the scenario starts after it
+    mv.run(2200)
+    t0 = mv.t_ms() - 300
+    mv.inject = [(t0 + 300, set_white), (t0 + 400, via_write)]
+    r = mv.run(t0 + 600)
     st = list(mv.stall_matches)
-    ops = [o for o in mv.flash_ops if o[-1] >= 399]
+    ops = [o for o in mv.flash_ops if o[-1] >= t0 + 399]
     check('E-L8b', 'stall during VIA EEPROM writes (each flash op stalls the CPU 2 ms, timer keeps running) with all LEDs white: no LED lit while stalled',
           ops and st and all(not s[1] and not s[2] for s in st) and r == 'TIME' and not mv.violations,
           'flash ops=%d, phase ends during stalls=%d, any lit=%s, violations=%s' % (len(ops), len(st), any(s[1] for s in st), mv.violations[:2]))
@@ -845,7 +854,8 @@ if want('E-L15'):
               res[0][0], res[1][0], e1[0], e2[0], len(m.flash_ops)))
 
     # factory reset
-    for label, hold, kind in (('2.5s', 2500, 'default'), ('3.3s', 3300, 'default'), ('3.3s-via', 3300, 'via')):
+    # B2: the keys must stay down through the 3 s hold AND the 7 white flashes (~1.56 s): held 5 s
+    for label, hold, kind in (('2.5s', 2500, 'default'), ('5s', 5000, 'default'), ('5s-via', 5000, 'via')):
         m = None
         m = mk(kind)
         m.keep_reg_writes = m.keep_col_reads = m.keep_ct1_events = False
@@ -857,7 +867,7 @@ if want('E-L15'):
             check('E-L15-frst-' + label, 'Fn+Backspace held 2.5 s -> no factory reset', not m.resets and r == 'TIME', 'resets=%s' % m.resets)
         else:
             bad_ops = [o for o in m.flash_ops if not (0xF6C0 <= o[1] < 0xFFC0)]
-            check('E-L15-frst-' + label, 'Fn+Backspace held 3.3 s (%s) -> 7 white flashes -> eeconfig_disable -> mcu_reset (LEDs off) -> clean reboot, no ISP; flash ops only in 0xF6C0..0xFFBF' % kind,
+            check('E-L15-frst-' + label, 'Fn+Backspace held 5 s (%s) -> 7 white flashes -> eeconfig_disable -> mcu_reset (LEDs off) -> clean reboot, no ISP; flash ops only in 0xF6C0..0xFFBF' % kind,
                   rs and 4400 < rs[0][0] < 5200 and m.isp is None and m.boot_index >= 1 and not bad_ops and snap and not snap[0][2] and snap[0][3] == 0,
                   'reset at %s ms, boots=%d, ISP=%s, flash ops=%d (outside=%d), exit=%s' % (
                       rs[0][0] if rs else None, m.boot_index + 1, m.isp is not None, len(m.flash_ops), len(bad_ops), snap[:1]))

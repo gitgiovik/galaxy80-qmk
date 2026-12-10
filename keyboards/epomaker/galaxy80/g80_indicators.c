@@ -4,7 +4,8 @@
 // Indicator pass of the RGB matrix. Draw order, later steps win:
 //   1. snapshot of the running effect (editor / VIA painter), before anything is drawn over it;
 //   2. user hook, then either the editor view or, in this order [bar mode, "unsaved" blink (bar
-//      LED 5), side-bar status overlay (layer on LED 5 wins over "unsaved"), slider reminder,
+//      LED 5), side-bar status overlay (layer on LED 5 wins over "unsaved"), flash-write-failed
+//      red blink (LED 5, wins over both), slider reminder,
 //      Caps Lock / Win-lock key LEDs, wireless channel key, Fn key (charging red > full green >
 //      low battery)]; while Fn+Space is held the battery gauge replaces the whole bar section;
 //   3. the active confirmation flash.
@@ -24,6 +25,9 @@
 #    include "timer.h"
 #    ifdef CAPS_WORD_ENABLE
 #        include "caps_word.h"
+#    endif
+#    ifdef VIA_ENABLE
+#        include "wear_leveling.h"
 #    endif
 
 /* Status overlay on top of every bar mode (VIA "Status Indicators", default on):
@@ -101,6 +105,14 @@ bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
             g80_bar_render(led_min, led_max);
             g80_pk_unsaved_render(led_min, led_max); /* painted colours not applied: lowest bar overlay */
             g80_bar_overlay(led_min, led_max);
+#    ifdef VIA_ENABLE
+            /* flash writes failed and are latched off (W4) until the next boot: bar LED 5 slow red blink
+             * (1 s on / 1 s off, over "unsaved" and the layer colour). Settings changed now are RAM only:
+             * unplug, replug and restore them. Shown whatever "Status Indicators" says. */
+            if (wear_leveling_degraded && (timer_read32() & (4 * G80_BAR_BLINK_MS))) {
+                G80_SET(G80_LED_BAR0 + 4, 255, 0, 0);
+            }
+#    endif
             /* slider ON (wireless position) while running from USB: bar LED 1 slow amber blink */
             if (g80_slider_wireless() && (timer_read32() & (2 * G80_BAR_BLINK_MS))) {
                 G80_SET(G80_LED_BAR0, 255, 96, 0);

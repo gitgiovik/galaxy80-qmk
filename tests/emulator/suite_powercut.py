@@ -178,7 +178,9 @@ if want('5'):
           'variants %s; image code end %#x, flash used %s B, free below 0xF6C0 %s B (target >= 400: %s), heap %d B' % (
               res, last_code, end, free, 'met' if free is not None and free >= 400 else 'NOT MET', heap),
           dict(variants=res, free=free, heap=heap))
-    check('PC-5-size', 'free flash below 0xF6C0 >= 1024 B', free is not None and free >= 1024,
+    # v1.1.0 plan (research/qmk/17-stability-audit/01-VERDETTO-HANG.md section 4): the four batches use up to
+    # ~1950 B of the 2544 B v1.0.0 left free, so the floor is the B4 reserve, no longer 1024 B
+    check('PC-5-size', 'free flash below 0xF6C0 >= 512 B', free is not None and free >= 512,
           'free %s B, heap %d B' % (free, heap))
 
     # PC-5-flash: what the documented flash (sonixflasher -f <via .bin>) really does. The .bin is a full

@@ -6,6 +6,52 @@ follow semantic versioning.
 "Hardware-tested" below means: run on a real keyboard by the maintainer. Everything marked *emulator only* passes the
 emulator suite but has not been tried on hardware yet (see `docs/hardware-test-checklist.md`).
 
+## [1.1.0] - not yet released
+
+Stability release after reports of rare lock-ups, resets of the settings and stuck keys on the cable (all *emulator
+only*, see `docs/hardware-test-checklist.md`). The EEPROM layout (`G80_EE_LAYOUT` 0xA8) and the VIA magic are unchanged,
+but flashing the `.bin` still overwrites the settings band: take a backup with `tools/g80_backup.py dump` first and
+restore it after the update (see `docs/backup.md`).
+
+### Added
+
+* **Reset record** (B1): a RAM record that survives restarts and tells why the keyboard last restarted (VIA "Ultimo reset",
+  value id 35), with a persistent counter of abnormal restarts in the unused bits of the user settings.
+* **Backup tool** (B4): `tools/g80_backup.py dump | restore | diff` over VIA ([docs/backup.md](docs/backup.md)); new VIA ids 36
+  (save pending, read only) and 37 (raw per-key table, not shown in the menu).
+* **Flash-failure warning** (E1): while the flash writes are latched off after a failure, side-bar LED 5 blinks red slowly
+  and VIA id 36 reads 2 ("flash write failed"); the backup tool waits for id 36 = 0 before a dump, marks the file
+  `"persisted": false` (exit 3) when it does not get it, and a restore into such a keyboard fails with exit 3 (E2).
+* Tests: reset, EEPROM, USB hang, torn-write and backup suites (`tests/emulator/suite_*.py`, `test_backup_tool.py`).
+
+### Changed
+
+* **Faults restart the firmware** instead of entering the ISP (the third fault in a session or one during start-up still
+  does); Esc / P select the ISP only at power-on; `mcu_reset` releases all keys first; macros no longer starve the
+  watchdog (delays capped at 10 s) and VIA keymap / macro reads are bounded (B1).
+* **EEPROM integrity** (B2): a damaged settings or VIA magic is repaired without wiping anything; the boot check and any
+  re-initialisation run before USB connects; a flash failure keeps the data in RAM and stops writing instead of resetting
+  everything (QMK patch 0001); the factory reset (Fn+Backspace, `EE_CLR`) needs a held key for 3 s plus the flashes;
+  saves that may consolidate the log wait for 2 s of matrix quiet; the low-voltage detector is armed at boot.
+* **USB hang recovery** (B3): the keyboard re-connects itself when the USB suspend state is stale, when the keyboard
+  endpoint is stuck, or when the host is lost and a key is pressed; wake-up from suspend sends a release of all keys;
+  QMK patch 0002 for the Sonix USB driver (halted endpoints, suspend / resume; only the IN endpoints are disarmed on
+  suspend) and QMK patch 0003 (the raw HID / VIA OUT endpoint is re-armed on wake-up, so VIA keeps working after a PC
+  sleep or a selective suspend without a bus reset).
+
+### Known limits
+
+* Changes made in the last ~1.25 s (the deferred-save delay) are not written before a jump to the bootloader
+  (Fn+RShift+Esc, VIA bootloader jump) or a soft reset: they are lost. A flush on those paths was deliberately left out
+  (it would add a flash write to the reset path). Wait until side-bar LED 5 stops blinking magenta, or VIA id 36 reads 0,
+  before entering the bootloader.
+
+### Fixed
+
+* The three failure modes of the 2026-12-09 report on the cable: keyboard dead with a key stuck and every setting back to
+  default after a replug, a restart with a settings reset, and short input stalls. The causes and the fixes are in
+  `docs/stability.md` and `docs/recovery.md`.
+
 ## [1.0.0] - not yet released
 
 First public version: the "super stage" on top of the hardware-tested wired, 2.4G, Bluetooth, RGB, editor, side-bar,

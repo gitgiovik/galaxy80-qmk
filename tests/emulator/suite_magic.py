@@ -12,7 +12,7 @@ T-MAGIC-1  CL_TOGG and GE_SWAP set through VIA (0x05) on F13 / PrtSc: RAM keymap
 T-MAGIC-2  AG_TOGG twice (Alt/GUI swapped and back, both bits follow the left one as in QMK), EH_LEFT (split
            only): no RAM change left, the toggled-back value is not written (eeprom_update compares)
 T-MAGIC-3  critical battery (5B 22): CL_TOGG changes RAM, 0 flash ops while critical, the save is pending; EE_CLR
-           is refused (red flashes, no reset, no write); after 5B 23 one save, EEPROM == RAM
+           held 3.3 s is refused (red flashes, no reset, no write); after 5B 23 one save, EEPROM == RAM
 T-PDF-1    PDF(1) on F12 (layer 0) and PDF(0) on F12 of layer 1: the default layer changes on the release, 0 flash ops
            and no eeconfig_update_default_layer during the key event and the next 0.85 s, then one deferred save;
            the EEPROM default layer == RAM; PDF(0) from the new default layer goes back the same way
@@ -23,7 +23,8 @@ T-OS-2     critical battery (5B 22): OS_ON on F10 sets the bit, 0 flash ops whil
 T-OS-3     OS_ON again (already on): no RAM change, nothing pending, 0 flash ops; OS_OFF on F8 clears the bit, one
            deferred save, EEPROM bit clear
 T-PDF-2    PDF(3) on F9 (VIA image: 3 dynamic layers): ignored, the default layer stays, nothing pending, 0 flash ops
-T-MAGIC-4  EE_CLR with a normal battery: the factory reset (white flashes, then reset), no flash op inside the
+T-MAGIC-4  EE_CLR held 5 s with a normal battery (B2: 3 s hold + the flashes, like Fn+Backspace): the factory
+           reset (white flashes, then reset), no flash op inside the
            key event (the EEPROM is invalidated by the reset path >= 1 s later), afterwards the defaults
 """
 import struct
@@ -163,8 +164,8 @@ mod.frame(0x5B, 0x22)
 run(m, mod, T3 + 100)
 ops2 = len(m.flash_ops)
 tap(m, T3 + 200, F13)
-tap(m, T3 + 600, PAUS)                      # EE_CLR: refused
-run(m, mod, T3 + 700)
+hold(m, T3 + 600, T3 + 3900, PAUS)          # EE_CLR held 3.3 s (B2: hold like Fn+Backspace): refused
+run(m, mod, T3 + 3700)
 fl = u8(m, 'g80_fl', 5)
 frst = u8(m, 'g80_frst_running')[0]
 run(m, mod, T3 + 6500)
@@ -280,11 +281,11 @@ check('T-PDF-2', dl0 == dl1 == 1 and pend == (0, 0) and len(m.flash_ops) == ops6
 # ------------------------------------------------------------------ T-MAGIC-4: EE_CLR, normal battery
 T4 = (int(m.t_ms()) // 100 + 5) * 100
 ops3 = len(m.flash_ops)
-tap(m, T4, PAUS)
-run(m, mod, T4 + 200)
+hold(m, T4, T4 + 5000, PAUS)                 # B2: held through the 3 s hold and the 7 flashes
+run(m, mod, T4 + 3200)
 fl = u8(m, 'g80_fl', 5)
 in_event = [op for op in m.flash_ops[ops3:] if op[-1] < T4 + 1000]
-run(m, mod, T4 + 6000)
+run(m, mod, T4 + 8000)
 ops_r = m.flash_ops[ops3:]
 rs = [r for r in m.resets if r[0] >= T4]
 kc_after = None

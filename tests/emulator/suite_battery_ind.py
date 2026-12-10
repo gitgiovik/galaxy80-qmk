@@ -12,6 +12,8 @@ T-IND-5  LED-off timeout, wired: factory option = 5 min (61 s idle: still lit); 
          dark, the next key lights them; dark again, a VIA setting change lights them; option never: lit after 61 s idle
 T-IND-6  P1-11  brightness cap on battery 50 % / 25 %: colours scaled, not while charging, user brightness untouched
 T-IND-7  P1-10  channel key: dark after the link window, steady 3 s after g80_ind_channel_show() (wake), steady after a switch
+T-IND-9  flash writes latched off (wear_leveling_degraded, W4): bar LED 5 slow red blink (~1 s on / 1 s off), dark again
+         once cleared; g80_save_pending() (the deep-sleep gate) stays 0, so the latch never keeps the keyboard awake
 T-IND-8  LED-off timeout, wireless: 1 min idle -> dark (no deep sleep, option never), a key lights them; a charger edge (plug in,
          unplug) does not light them (the Fn key still shows the charge state when lit); slider to wired (mode change) lights them
 """
@@ -234,4 +236,17 @@ l4 = lit(m, mod)
 check('T-IND-8', l0 and d1 and l1 and d2 and l2 and fn_chg >= 0.85 and d3 and l3 and d4 and slept == b'\x00\x00' and l4 and ok_sys(m),
       'wireless, 1 min: lit %s, idle 61 s dark %s, key -> lit %s; dark %s, charger in -> still dark %s, key -> Fn red %.0f%%, dark %s, unplugged -> still dark %s; '
       'dark %s (deep sleeps %d), slider to wired -> lit %s' % (l0, d1, l1, d2, l2, 100 * fn_chg, d3, l3, d4, slept[0], l4))
+
+# ---- T-IND-9 (VIA image: the W4 latch of the flash backend)
+run(m, mod, 15800)
+poke(m, 'wear_leveling_degraded', b'\x01')
+s9 = sample(m, mod, 15800, 20000, 10, lambda: is_red(led(m, LED_BAR0 + 4)))
+ed9 = edges(s9, 60)
+gaps = [b - a for a, b in zip(ed9, ed9[1:])][1:]   # the first edge is the latch being set, not a blink phase
+sp9 = m.call('g80_save_pending', max_insn=200000) & 0xFF
+poke(m, 'wear_leveling_degraded', b'\x00')
+off9 = fn_frac(m, mod, 20300, 22500, is_red, LED_BAR0 + 4)
+check('T-IND-9', len(ed9) >= 3 and 0.3 <= frac(s9) <= 0.7 and gaps and min(gaps) >= 800 and sp9 == 0 and off9 <= 0.05 and ok_sys(m),
+      'latched: LED 5 red %.0f%% of the samples, %d edges (min gap %s ms, slow blink); g80_save_pending() = %d (deep sleep not held); '
+      'latch cleared: red %.0f%%' % (100 * frac(s9), len(ed9), min(gaps) if gaps else None, sp9, 100 * off9))
 done()

@@ -228,6 +228,8 @@ class G80:
         self.chunk_ic0 = 0
         # --- stage 4 knobs
         self.usb_frmno_live = None          # USB_FRMNO (0x60): True/False forces it; None = follow usb_host
+        self.usb_insts = 0                  # USB_INSTS (0x04) as read; INSTSC (0x08) writes clear bits (W1C).
+                                            # B3 tests set bus events here and pend_irq(1) (USB_IRQn)
         self.usb_host = True                # stage 7: a running PC sends SOFs (1/ms) unless the bus is
                                             # suspended (USBD1.state 5); False = PC off, 5 V still on
         self.fmc_busy_stuck = False         # FLASH_STATUS.BUSY never clears (hung flash controller)
@@ -263,6 +265,7 @@ class G80:
         self.reg[SYS0 + 0x20] = 0            # SWDCTRL SWD enabled
         self.reg[SYS1 + 0x00] = 0x0100000F   # AHBCLKEN: WDT + P0..P3
         self.reg[USB + 0x10] = 0x80000000    # USB_CFG reset
+        self.usb_insts = 0
         self.wdt = dict(en=False, tc=0xFF, pre_at_start=0, last_feed=None, ie=False)
         self.ct = dict(cen=False, base_cyc=0, base_tc=0, pre=0)
         self.ct1 = dict(cen=False, base_cyc=0, base_tc=0)
@@ -282,6 +285,11 @@ class G80:
         self.note('SYSTEM RESET (%s)' % cause)
         self.snap_exit('RESET-' + cause)
         self.ram = bytes(self.uc.mem_read(RAM_BASE, RAM_SIZE))
+        # free the old engine before boot() maps a new one (each commits ~1 GiB; two at once make
+        # unicorn segfault in mem_map under memory pressure, seen once faults reboot into the firmware)
+        import gc
+        self.uc = None
+        gc.collect()
         self.periph_reset()
         self.reg[SYS0 + 0x14] = {'WDT': 0x2, 'SYSRESETREQ': 0x1}.get(cause, 0)
         self.boot_index += 1
@@ -532,7 +540,7 @@ class G80:
                     v |= 1                                   # stage 4 knob: controller hung BUSY
         elif base == USB:
             if off == 0x04:
-                v = 0                                        # INSTS: no events (no host traffic)
+                v = self.usb_insts                           # INSTS: 0 = no events (no host traffic)
             elif off == 0x60:
                 live = self.usb_frmno_live
                 if live is None:
@@ -627,6 +635,8 @@ class G80:
             self.usb_first_write = (round(self.t_ms(), 4), self.boot_index, 'AHBCLKEN.USBCLKEN', self.sym.at(pc))
         if base == USB and self.usb_first_write is None:
             self.usb_first_write = (round(self.t_ms(), 4), self.boot_index, 'USB reg %#x' % a, self.sym.at(pc))
+        if base == USB and off == 0x08:
+            self.usb_insts &= ~value                         # INSTSC: write 1 to clear
         if base == WDT:
             self.wdt_write(off, value, pc)
             return
